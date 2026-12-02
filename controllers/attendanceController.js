@@ -560,7 +560,12 @@ const pingActivity = async (req, res, next) => {
     //      often enough that the fallback cron never sees more than a
     //      couple of minutes of extra staleness if Redis fails mid-day,
     //      without needing a write on literally every single heartbeat.
-    const MONGO_REFRESH_MARGIN_MS = 2 * 60 * 1000;
+    // FIX ("5 minutes without working = idle"): with a 2-min margin the stored
+    // lastActivity could lag the real last activity by ~2 min, so the idle job
+    // marked people Idle after only ~3 min. Pings are now sent ONLY when the
+    // employee is actually working (apps gate them on real input), so saving
+    // every ping is cheap and keeps the 5-minute rule exact.
+    const MONGO_REFRESH_MARGIN_MS = 0;
     const mongoStale = !record.lastActivity ||
       (Date.now() - record.lastActivity.getTime()) > MONGO_REFRESH_MARGIN_MS;
 

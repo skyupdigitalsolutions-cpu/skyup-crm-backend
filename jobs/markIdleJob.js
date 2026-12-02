@@ -70,7 +70,9 @@ async function runMarkIdle() {
       const updatedBreaks = [...rec.breaks, newBreak];
       return {
         updateOne: {
-          filter: { _id: rec._id },
+          // Re-check the idle conditions in the write itself, so a heartbeat
+          // that landed after the scan isn't overwritten with "idle".
+          filter: { _id: rec._id, status: 'active', lastActivity: { $lt: cutoff } },
           update: {
             $set: {
               status:            'idle',
@@ -85,10 +87,14 @@ async function runMarkIdle() {
 
     await Attendance.bulkWrite(ops, { ordered: false });
 
-    // Emit socket events after the batch write completes
+    // Emit the UPDATED records. FIX: this used to send the pre-update copy with
+    // only status:'idle' patched in — no idle break and activeBreakIndex null —
+    // so the phone/web showed "Idle" but kept counting worked time and never
+    // opened the "why were you idle?" popup (it needs the active idle break).
     if (io) {
-      for (const rec of stale) {
-        io.to(`att:${rec.user}`).emit('attendance:updated', { ...rec.toObject(), status: 'idle' });
+      const fresh = await Attendance.find({ _id: { $in: stale.map((r) => r._id) }, status: 'idle' }).lean();
+      for (const rec of fresh) {
+        io.to(`att:${rec.user}`).emit('attendance:updated', rec);
       }
     }
 
@@ -101,8 +107,9 @@ async function runMarkIdle() {
 // ── Scheduler ─────────────────────────────────────────────────────────────────
 function startIdleJob() {
   // Runs every 2 minutes — fine-grained enough given the 5-min cutoff.
-  cron.schedule('*/2 * * * *', runMarkIdle);
-  console.log('[IdleJob] ✅ Idle detection job started (runs every 2 min, cutoff = 5 min)');
+  // Every minute → an employee is marked Idle 5–6 min after their last activity (was 5–7).
+  cron.schedule('* * * * *', runMarkIdle);
+  console.log('[IdleJob] ✅ Idle detection job started (runs every 1 min, cutoff = 5 min)');
 }
 
 module.exports = { startIdleJob, runMarkIdle };
