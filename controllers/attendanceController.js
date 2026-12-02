@@ -101,12 +101,29 @@ function todayStr() {
   return toIST(new Date()).toISOString().slice(0, 10);
 }
 
-function calcBreakMinutes(breaks) {
-  return breaks.reduce((sum, b) => {
-    if (b.startTime && b.endTime)
-      return sum + Math.round((new Date(b.endTime) - new Date(b.startTime)) / 60000);
+// FIX ("break reduces working hours"): each break used to be rounded to whole
+// minutes BEFORE summing, so many short breaks over-/under-counted and the
+// stored total disagreed with the live clocks. Sum exact milliseconds, round once.
+function calcBreakMs(breaks) {
+  return (breaks || []).reduce((sum, b) => {
+    if (b && b.startTime && b.endTime)
+      return sum + Math.max(0, new Date(b.endTime) - new Date(b.startTime));
     return sum;
   }, 0);
+}
+function calcBreakMinutes(breaks) {
+  return Math.round(calcBreakMs(breaks) / 60000);
+}
+// Worked minutes = (end − login) − breaks, computed in ms and rounded once.
+function calcWorkMinutes(record, endTime) {
+  if (!record || !record.loginTime) return 0;
+  const end = endTime || record.logoutTime || new Date();
+  let breakMs = calcBreakMs(record.breaks);
+  if (record.activeBreakIndex !== null && record.activeBreakIndex !== undefined) {
+    const ab = record.breaks && record.breaks[record.activeBreakIndex];
+    if (ab && ab.startTime && !ab.endTime) breakMs += Math.max(0, new Date(end) - new Date(ab.startTime));
+  }
+  return Math.max(0, Math.round((new Date(end) - new Date(record.loginTime) - breakMs) / 60000));
 }
 
 // Idle time = the automatic "Auto Idle" gaps only (NOT manual breaks).
@@ -399,9 +416,8 @@ const clockOut = async (req, res, next) => {
     record.logoutTime         = new Date();
     record.status             = "logged_out";
     record.totalBreakMinutes  = calcBreakMinutes(record.breaks);
-    const elapsed             = Math.round((record.logoutTime - record.loginTime) / 60000);
-    record.totalWorkMinutes   = Math.max(0, elapsed - record.totalBreakMinutes);
     record.activeBreakIndex   = null;
+    record.totalWorkMinutes   = calcWorkMinutes(record, record.logoutTime);
 
     // Capture clock-out GPS (sent by the app), so it's saved and pushed to admins.
     const { latitude, longitude, accuracy } = req.body || {};
@@ -717,11 +733,7 @@ const getCompanyAttendance = async (req, res, next) => {
         return { user: u, date, status: "not_logged_in", loginTime: null, logoutTime: null, totalWorkMinutes: 0, totalBreakMinutes: 0, breaks: [] };
       }
       let liveWork = rec.totalWorkMinutes;
-      if (rec.loginTime && !rec.logoutTime) {
-        const breakMins = rec.totalBreakMinutes + (rec.activeBreakIndex !== null
-          ? Math.round((now - new Date(rec.breaks[rec.activeBreakIndex]?.startTime || now)) / 60000) : 0);
-        liveWork = Math.max(0, Math.round((now - new Date(rec.loginTime)) / 60000) - breakMins);
-      }
+      if (rec.loginTime && !rec.logoutTime) liveWork = calcWorkMinutes(rec, now);
       let status = rec.status;
       if (status === "active" && rec.lastActivity && (now - new Date(rec.lastActivity)) > 5 * 60 * 1000) {
         status = "idle";

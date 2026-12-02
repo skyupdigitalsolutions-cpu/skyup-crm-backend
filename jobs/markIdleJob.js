@@ -31,12 +31,14 @@ function todayStr() {
   return new Date(Date.now() + IST_OFFSET_MS).toISOString().slice(0, 10);
 }
 
+// Sum exact milliseconds and round once (same as attendanceController).
 function calcBreakMinutes(breaks) {
-  return breaks.reduce((sum, b) => {
-    if (b.startTime && b.endTime)
-      return sum + Math.round((new Date(b.endTime) - new Date(b.startTime)) / 60000);
+  const ms = (breaks || []).reduce((sum, b) => {
+    if (b && b.startTime && b.endTime)
+      return sum + Math.max(0, new Date(b.endTime) - new Date(b.startTime));
     return sum;
   }, 0);
+  return Math.round(ms / 60000);
 }
 
 // ── Core scan ─────────────────────────────────────────────────────────────────

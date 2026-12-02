@@ -967,5 +967,42 @@ leadSchema.index({ company: 1, 'phoneRevealLog.userId': 1 }); // reveal audits p
 leadSchema.index({ company: 1, "attribution.metaAdsetId": 1 }, { sparse: true }); // marketing: ID-based Meta attribution
 leadSchema.index({ company: 1, "attribution.googleCampaignId": 1 }, { sparse: true }); // marketing: ID-based Google attribution
 
+// ── Real-time sync: tell the assigned agent's devices a lead changed ──────────
+// FIX ("remark added on the web doesn't show in the mobile app"): web edits
+// (remarks, outcomes, status, follow-ups …) were never pushed to the phone —
+// the app only learned about them on its next full/delta reload. Every single
+// lead update now emits `lead_updated` to the owner's `agent:<userId>` room
+// (the same room `new_lead_assigned` uses). The app refetches just that lead.
+// Debounced per lead so one save that touches the document several times
+// (blasts, automation claims …) sends ONE event. Never throws.
+const _leadEmitTimers = new Map();
+function emitLeadUpdated(leadId, userId) {
+  try {
+    const io = global._io;
+    if (!io || !leadId || !userId) return;
+    const key = String(leadId);
+    clearTimeout(_leadEmitTimers.get(key));
+    _leadEmitTimers.set(key, setTimeout(() => {
+      _leadEmitTimers.delete(key);
+      try { io.to(`agent:${userId}`).emit("lead_updated", { leadId: key, at: Date.now() }); } catch (_) {}
+    }, 800));
+  } catch (_) { /* never block a save */ }
+}
+leadSchema.post('findOneAndUpdate', function (doc) {
+  if (doc && doc._id) emitLeadUpdated(doc._id, doc.user && (doc.user._id || doc.user));
+});
+leadSchema.post('save', function (doc) {
+  if (doc && doc._id) emitLeadUpdated(doc._id, doc.user && (doc.user._id || doc.user));
+});
+leadSchema.post('updateOne', async function () {
+  try {
+    if (!global._io) return;
+    const q = this.getQuery ? this.getQuery() : null;
+    if (!q || !q._id) return;
+    const d = await this.model.findOne({ _id: q._id }).select('user').lean();
+    if (d) emitLeadUpdated(d._id, d.user);
+  } catch (_) {}
+});
+
 const Lead = mongoose.model("Lead", leadSchema);
 module.exports = Lead;

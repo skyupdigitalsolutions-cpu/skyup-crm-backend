@@ -51,6 +51,7 @@ const { sendMetaConversionEvent } = require("../services/metaConversionService")
 const { getCompanyEntitlements } = require("../services/entitlementService");
 const { notifyCampaignLead, notifyEmployeeLead, notifyEmployeeFollowUp, notifyAllAdminsCampaignLead } = require("../services/telegramService");
 const { INDUSTRIES, SERVICES } = require("../utils/templateNameResolver");
+const leadAuto = require("../utils/leadAutoClassify");
 
 // ── Per-company customization (statuses, outcomes, workflows, permissions …) ──
 // Every status / outcome / temperature / flow rule below is read from the
@@ -1220,6 +1221,9 @@ const updateLead = async (req, res) => {
     if (employeeDenied(req, res, cust, "canEditLeadDetails", "editing lead details")) return;
     const touchesPhone = safeBody.mobile !== undefined || safeBody.primaryPhone !== undefined || safeBody.secondaryPhone !== undefined;
     if (touchesPhone && employeeDenied(req, res, cust, "canEditPhoneNumbers", "editing phone numbers")) return;
+    // Status + Hot/Warm/Cold are automatic for employees (derived from call
+    // outcomes in patchLead) — ignore any manual value sent here.
+    if (isEmployeeReq(req)) { delete safeBody.status; delete safeBody.temperature; delete safeBody.Quality; }
     if (safeBody.status !== undefined) safeBody.status = resolveStatusKey(cust, safeBody.status, lead.status);
     if (safeBody.temperature !== undefined) {
       if (employeeDenied(req, res, cust, "canChangeTemperature", "changing lead quality")) return;
@@ -1757,6 +1761,13 @@ const patchLead = async (req, res) => {
     const outcomeObj = (typeof outcome === "string" && outcome.trim()) ? custSvc.findOutcome(cust, outcome) : null;
     if (outcomeObj) outcome = outcomeObj.key;
 
+    // ── AUTOMATIC status + Hot/Warm/Cold (no manual edits by employees) ──────
+    // Employees can no longer set status / temperature by hand from any client
+    // (old app builds still send them) — both are derived from the call
+    // outcome below. Admins keep a manual override.
+    const employeeReq = isEmployeeReq(req);
+    if (employeeReq) status = undefined;
+
     if (status !== undefined) update.status = status;
     if (remark !== undefined) update.remark = remark;
 
@@ -1783,13 +1794,15 @@ const patchLead = async (req, res) => {
     if (showIndustry && isv.industry !== undefined) update.industry = isv.industry;
     if (showService && isv.services !== undefined) { update.services = isv.services; update.service = isv.service; }
 
-    const temp = temperature || Quality;
+    const temp = employeeReq ? null : (temperature || Quality);
     if (temp) {
       const tKey = resolveTemperatureKey(cust, temp);
-      if (tKey && tKey !== lead.temperature) {
-        if (employeeDenied(req, res, cust, "canChangeTemperature", "changing lead quality")) return;
-      }
       if (tKey) update.temperature = tKey;
+    }
+    // Outcome-driven temperature (Hot / Warm / Cold) — admin's explicit pick wins.
+    if (outcomeObj && update.temperature === undefined) {
+      const autoT = leadAuto.autoTemperature(cust, outcomeObj.key, lead);
+      if (autoT && autoT !== lead.temperature) update.temperature = autoT;
     }
 
     // ── Company custom fields ─────────────────────────────────────────────────
@@ -1800,13 +1813,12 @@ const patchLead = async (req, res) => {
     const setOps = {};
     for (const [k, v] of Object.entries(cfIn.values)) setOps[`customFields.${k}`] = v;
 
-    // ── Optional server-side auto-advance of status from the outcome ─────────
-    // (Customize CRM → Workflows → "Move status from outcome"). Never downgrades.
-    if (lu.autoAdvanceStatusFromOutcome && outcomeObj?.autoStatus && (status === undefined || status === lead.status)) {
-      const target = custSvc.findStatus(cust, outcomeObj.autoStatus);
-      const current = custSvc.findStatus(cust, lead.status);
-      if (target && (!current || (target.order || 0) > (current.order || 0)) && !["won", "lost"].includes(current?.category)) {
-        status = target.key;
+    // ── Automatic status from the outcome (always on — status is no longer a
+    // manual field for employees). Forward-only; see utils/leadAutoClassify.js.
+    if (outcomeObj && (status === undefined || status === lead.status)) {
+      const autoS = leadAuto.autoStatus(cust, outcomeObj.key, lead.status);
+      if (autoS) {
+        status = autoS;
         update.status = status;
       }
     }
@@ -2148,7 +2160,8 @@ const markNotInterested = async (req, res) => {
 
     // Common pieces of the update applied in every branch.
     const updatePayload = {
-      $set: { remark: remark.trim() },
+      // Not Interested → automatically Cold (temperature is outcome-driven).
+      $set: { remark: remark.trim(), temperature: leadAuto.autoTemperature(cust, niOutcome, lead) || lead.temperature },
       $push: {
         callHistory: historyEntry,
         previousAgents: req.user._id,
@@ -2608,6 +2621,8 @@ const markInvalid = async (req, res) => {
     const updatePayload = {
       $set: {
         remark:               remark.trim(),
+        // Invalid → automatically Cold (temperature is outcome-driven).
+        temperature:          leadAuto.autoTemperature(cust, invalidOutcome, lead) || lead.temperature,
         invalidOriginalAgent: req.user._id,
         invalidReassignCount: (lead.invalidReassignCount || 0) + 1,
       },
