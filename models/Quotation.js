@@ -66,7 +66,7 @@ const customBlockSchema = new mongoose.Schema({
 const quotationSchema = new mongoose.Schema({
   company:   { type: mongoose.Schema.Types.ObjectId, ref: "Company", required: true, index: true },
 
-  // Sequential number — unique per company. e.g. "SKY/2026/0001"
+  // Sequential number — unique per company. e.g. "SDS/2026/0001"
   number:    { type: String, required: true, trim: true },
   seq:       { type: Number, required: true },   // the raw sequence (for the year)
   year:      { type: Number, required: true },

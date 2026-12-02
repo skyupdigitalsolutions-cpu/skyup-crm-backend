@@ -18,7 +18,7 @@ const quotationSettingsSchema = new mongoose.Schema(
 
     // ── document ──────────────────────────────────────────────────────────
     documentTitle: { type: String, default: "Quotation", trim: true, maxlength: 40 },   // or "Proposal", "Estimate"
-    numberPrefix:  { type: String, default: "SKY", trim: true, uppercase: true, maxlength: 12 },
+    numberPrefix:  { type: String, default: "SDS", trim: true, uppercase: true, maxlength: 12 },
     // ── defaults for new quotations ───────────────────────────────────────
     currency:          { type: String, default: "INR", trim: true, uppercase: true, maxlength: 3 },
     defaultGstPercent: { type: Number, default: 18, min: 0, max: 100 },

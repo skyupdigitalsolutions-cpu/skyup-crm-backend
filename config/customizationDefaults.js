@@ -195,7 +195,10 @@ const DEFAULT_OUTCOMES = [
   outcome("Not Reachable",     { color: "gray",    group: "notAnswered", order: 12, active: false, automationKey: "notReachable", countsAsConnected: false }),
   outcome("Meeting Scheduled", { color: "purple",  group: "answered",    order: 13, active: false, automationKey: "meetingScheduled" }),
   outcome("Demo Done",         { color: "teal",    group: "answered",    order: 14, active: false, automationKey: "demoDone" }),
-  outcome("Converted",         { color: "emerald", group: "answered",    order: 15, active: false, automationKey: "converted", autoStatus: "Converted" }),
+  // ON by default: status is automatic now, so this is how an agent records a
+  // closed deal from a call. No automatic message to the lead by default
+  // (a company can add one in Customize CRM → Call Outcomes → Automations).
+  outcome("Converted",         { color: "emerald", group: "answered",    order: 10.5, active: true, automationKey: "", autoStatus: "Converted", followUp: "none" }),
 ];
 
 // ── Temperatures / lead quality ──────────────────────────────────────────────

@@ -4,7 +4,7 @@
 const mongoose = require("mongoose");
 const Quotation = require("../models/Quotation");
 const Lead = require("../models/Leads");
-const { nextQuotationNumber } = require("../services/quotationNumberService");
+const { nextQuotationNumber, reserveQuotationNumber, parseQuotationNumber } = require("../services/quotationNumberService");
 const fin = require("../services/financeService");
 
 // Keep the lead's finance invoice in step with its quotation. Never blocks or
@@ -142,7 +142,7 @@ async function validationProblem(doc) {
   }
 }
 
-const cleanPrefix = (p) => String(p || "").toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 12) || "SKY";
+const cleanPrefix = (p) => String(p || "").toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 12) || "SDS";
 
 // ── Letterhead / print settings (per company) ────────────────────────────────
 const QuotationSettings = require("../models/QuotationSettings");
@@ -197,7 +197,7 @@ const settingsDTO = (st) => ({
   letterheadUrl: st?.letterheadUrl || "", letterheadName: st?.letterheadName || "",
   marginTopMm: st?.marginTopMm ?? 40, marginBottomMm: st?.marginBottomMm ?? 25, marginSideMm: st?.marginSideMm ?? 15,
   hideBuiltInHeader: st?.hideBuiltInHeader ?? true,
-  documentTitle: st?.documentTitle || "Quotation", numberPrefix: st?.numberPrefix || "SKY",
+  documentTitle: st?.documentTitle || "Quotation", numberPrefix: st?.numberPrefix || "SDS",
   currency: st?.currency || "INR", defaultGstPercent: st?.defaultGstPercent ?? 18, validityDays: st?.validityDays ?? 15,
   defaultTerms: st?.defaultTerms || "", defaultPaymentTerms: st?.defaultPaymentTerms || "", defaultServiceInfo: st?.defaultServiceInfo || "",
   layoutStyle: st?.layoutStyle || "classic", accentColor: st?.accentColor || "#1F3A8A", fontFamily: st?.fontFamily || "arial",
@@ -516,8 +516,8 @@ async function createQuotation(req, res) {
       optedServices: Array.isArray(b.optedServices) ? b.optedServices : [],
       currency: str(b.currency, 3).toUpperCase() || st?.currency || "INR",
       discountType: ["none", "percent", "amount"].includes(b.discountType) ? b.discountType : "none", discountValue: Number(b.discountValue) || 0, discountedBy: b.discountedBy || "",
-      gstPercent: Number(b.gstPercent) || 0,
-      handledBy: b.handledBy || a.name, handledByUser: a.id,
+      gstPercent: num(b.gstPercent, 0, 100),
+      handledBy: str(b.handledBy, 300) || a.name, handledByUser: a.id,
       remark: b.remark || "", status: cleanStatus(b.status, "draft"),
       createdBy: a.id, createdByName: a.name,
     });
@@ -541,6 +541,19 @@ async function uploadQuotation(req, res) {
     const company = companyIdOf(req); if (!company) return fail(res, 400, "Company not resolved.");
     const a = actorOf(req); const b = req.body || {};
     if (!req.file && !/^https:\/\//i.test(String(b.fileUrl || ""))) return fail(res, 400, "Choose a PDF or image to upload.");
+
+    // Optional: the number already printed on the PDF. Checked against the
+    // company's standard format and for duplicates BEFORE the file is stored.
+    const stU = await QuotationSettings.findOne({ company }).select("numberPrefix").lean();
+    const prefix = cleanPrefix(stU?.numberPrefix);
+    let manual = null;
+    if (String(b.number || "").trim()) {
+      manual = parseQuotationNumber(b.number, prefix);
+      if (manual.error) return fail(res, 400, manual.error);
+      if (await Quotation.exists({ company, number: manual.number })) {
+        return fail(res, 409, `${manual.number} is already used by another quotation. Check the number on the PDF.`);
+      }
+    }
     // Check access BEFORE uploading so a refused request leaves no orphan file.
     if (!(await canUseLead(req, company, b.leadId))) return fail(res, 403, "You can't create a quotation for this lead.");
 
@@ -557,7 +570,6 @@ async function uploadQuotation(req, res) {
     }
 
     const amount = Math.max(0, Number(b.amount) || 0);
-    const stU = await QuotationSettings.findOne({ company }).select("numberPrefix").lean();
     const q = new Quotation({
       company, number: "PENDING", seq: 0, year: 0, source: "uploaded",   // real number assigned below
       fileUrl, fileName,
@@ -571,12 +583,19 @@ async function uploadQuotation(req, res) {
     });
     const problem = await validationProblem(q);
     if (problem) return fail(res, 400, problem);
-    Object.assign(q, await nextQuotationNumber(company, { prefix: cleanPrefix(stU?.numberPrefix) }));
+    if (manual) {
+      Object.assign(q, { number: manual.number, seq: manual.seq, year: manual.year });
+      await reserveQuotationNumber(company, manual);   // the automatic sequence skips past it
+    } else {
+      Object.assign(q, await nextQuotationNumber(company, { prefix }));
+    }
     await q.save();
     await syncFinance(company, q);
     res.json({ success: true, quotation: q.toObject() });
   } catch (e) {
-    if (e && e.code === 11000) return fail(res, 409, "Quotation number collision, please retry.");
+    if (e && e.code === 11000) return fail(res, 409, String(req.body?.number || "").trim()
+      ? "That quotation number was just used by someone else. Check the number on the PDF."
+      : "Quotation number collision, please retry.");
     res.status(500).json({ success: false, message: e.message });
   }
 }
@@ -596,10 +615,20 @@ async function listQuotations(req, res) {
     }
     if (["draft", "sent", "accepted", "rejected"].includes(req.query.status)) q.status = req.query.status;
     if (req.query.linked === "no") q.lead = null;
-    if (req.query.from || req.query.to) {
+    // FIX: the date boxes are India dates. new Date("2026-12-02") is UTC
+    // midnight (05:30 IST) and setHours ran in the server's UTC clock, so the
+    // range dropped the first 5½ hours of the From day and leaked 5½ hours of
+    // the day after To. Use whole IST days.
+    const istDay = (v, end) => {
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? new Date(`${v}T${end ? "23:59:59.999" : "00:00:00.000"}+05:30`) : new Date(v);
+      return isNaN(d) ? null : d;
+    };
+    const fromD = req.query.from ? istDay(req.query.from, false) : null;
+    const toD = req.query.to ? istDay(req.query.to, true) : null;
+    if (fromD || toD) {
       q.createdAt = {};
-      if (req.query.from) q.createdAt.$gte = new Date(req.query.from);
-      if (req.query.to) { const t = new Date(req.query.to); t.setHours(23, 59, 59, 999); q.createdAt.$lte = t; }
+      if (fromD) q.createdAt.$gte = fromD;
+      if (toD) q.createdAt.$lte = toD;
     }
     if (req.query.search) {
       const rx = new RegExp(String(req.query.search).replace(/[.*+?^${}()|[\]\\]/g, "\\$&").slice(0, 60), "i");
@@ -627,16 +656,34 @@ async function updateQuotation(req, res) {
     const company = companyIdOf(req); const b = req.body || {};
     const q = await Quotation.findOne({ _id: req.params.id, company });
     if (!q || !(await canUseQuotation(req, company, q))) return fail(res, 404, "Quotation not found.");
-    const fields = ["title", "optedServices", "currency", "discountType", "discountValue", "discountedBy",
-      "gstPercent", "handledBy", "remark", "status", "clientName", "clientEmail", "clientPhone", "clientCompany", "clientGSTIN", "clientAddress"];
-    for (const k of fields) if (k in b) q[k] = b[k];
+    // Same cleaning as create — a bad status / discount type used to reach
+    // Mongoose and fail the whole save with a raw "Validation failed" 500.
+    for (const k of ["clientName", "clientEmail", "clientPhone", "clientCompany", "clientGSTIN", "clientAddress", "handledBy", "discountedBy"]) {
+      if (k in b) q[k] = str(b[k], 300);
+    }
+    if ("title" in b) q.title = str(b.title, 300);
+    if ("remark" in b) q.remark = str(b.remark, 3000);
+    if ("optedServices" in b) q.optedServices = asArray(b.optedServices).map((x) => str(x, 120)).filter(Boolean);
+    if ("currency" in b) q.currency = str(b.currency, 3).toUpperCase() || q.currency || "INR";
+    if ("discountType" in b) q.discountType = ["none", "percent", "amount"].includes(b.discountType) ? b.discountType : "none";
+    if ("discountValue" in b) q.discountValue = num(b.discountValue);
+    if ("gstPercent" in b) q.gstPercent = num(b.gstPercent, 0, 100);
+    if ("status" in b) q.status = cleanStatus(b.status, q.status);
     Object.assign(q, contentFrom(b));
     if ("leadId" in b) {   // link to a lead, change it, or unlink (null)
       if (b.leadId && !isId(b.leadId)) return fail(res, 400, "Invalid lead.");
-      if (b.leadId && !(await canUseLead(req, company, b.leadId))) return fail(res, 403, "You can't link this quotation to that lead.");
-      q.lead = b.leadId || null;
+      // FIX ("can't save"): the editor always sends the current leadId. Access
+      // was re-checked even when the link did NOT change, so once a lead was
+      // reassigned (Not Interested / Invalid verification, round robin …) its
+      // employee could no longer save their own quotation. Only check a NEW link.
+      const changed = String(b.leadId || "") !== String(q.lead || "");
+      if (changed && b.leadId && !(await canUseLead(req, company, b.leadId))) return fail(res, 403, "You can't link this quotation to that lead.");
+      if (changed) q.lead = b.leadId || null;
     }
     if (q.source !== "uploaded") q.recalc();   // uploaded: keep the typed total
+    if ("amount" in b && q.source === "uploaded") q.grandTotal = num(b.amount);
+    const problem = await validationProblem(q);
+    if (problem) return fail(res, 400, problem);
     await q.save();
     await syncFinance(company, q);
     res.json({ success: true, quotation: q.toObject() });

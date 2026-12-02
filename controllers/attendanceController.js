@@ -114,6 +114,15 @@ function calcBreakMs(breaks) {
 function calcBreakMinutes(breaks) {
   return Math.round(calcBreakMs(breaks) / 60000);
 }
+// Worked minutes for reports: a session still open TODAY counts up to now;
+// an old day that was never clocked out counts up to the last activity seen
+// (it used to show 0h). Closed days use the stored value.
+function reportWorkMinutes(rec) {
+  if (!rec || !rec.loginTime) return rec?.totalWorkMinutes || 0;
+  if (rec.logoutTime) return rec.totalWorkMinutes || calcWorkMinutes(rec, rec.logoutTime);
+  const end = rec.date === todayStr() ? new Date() : (rec.lastActivity || rec.loginTime);
+  return calcWorkMinutes(rec, end);
+}
 // Worked minutes = (end − login) − breaks, computed in ms and rounded once.
 function calcWorkMinutes(record, endTime) {
   if (!record || !record.loginTime) return 0;
@@ -314,9 +323,22 @@ const clockIn = async (req, res, next) => {
       // simply reopening the session: clear the logout and any open break, and
       // do NOT touch totalWorkMinutes here (it's recomputed at clock-out from
       // original login → logout minus breaks).
+      // FIX: the time between the earlier clock-OUT and this clock-in was
+      // counted as working time (original login kept, logout cleared). Record
+      // that gap as a break, so working hours stay paused while clocked out.
+      const now = new Date();
+      if (record.logoutTime && now > record.logoutTime) {
+        const gapMs = now - new Date(record.logoutTime);
+        record.breaks.push({
+          startTime: record.logoutTime, endTime: now,
+          durationMinutes: Math.round(gapMs / 60000),
+          reason: "Clocked out", remarkStatus: "not_required",
+        });
+        record.totalBreakMinutes = calcBreakMinutes(record.breaks);
+      }
       record.logoutTime       = null;
       record.status           = "active";
-      record.lastActivity     = new Date();
+      record.lastActivity     = now;
       record.activeBreakIndex = null;
       record.crmStatus        = null; // let status auto-derive again
       // Refresh device fields on re-clock-in (keep breaks + original login).
@@ -802,8 +824,8 @@ const getAttendanceReport = async (req, res, next) => {
     // Enrich each record with CRM status
     const enriched = records.map(rec => ({
       ...rec,
-      derivedCrmStatus : deriveCrmStatus(rec, shiftCfg),
-      workingHours     : formatWorkHours(rec.totalWorkMinutes),
+      derivedCrmStatus : deriveCrmStatus({ ...rec, totalWorkMinutes: reportWorkMinutes(rec) }, shiftCfg),
+      workingHours     : formatWorkHours(reportWorkMinutes(rec)),
       idleMinutes      : calcIdleMinutes(rec.breaks),
       // FIX: idleTime must NEVER fall back to rec.idealTime. "Idle Time" is
       // the auto-computed duration of inactivity (Auto Idle gaps); "Ideal
@@ -890,7 +912,7 @@ const editAttendance = async (req, res, next) => {
     if (record.loginTime && record.logoutTime) {
       const elapsed             = Math.round((record.logoutTime - record.loginTime) / 60000);
       record.totalBreakMinutes  = calcBreakMinutes(record.breaks);
-      record.totalWorkMinutes   = Math.max(0, elapsed - record.totalBreakMinutes);
+      record.totalWorkMinutes   = calcWorkMinutes(record, record.logoutTime);
       if (record.status !== "logged_out") record.status = "logged_out";
     }
 
@@ -931,7 +953,7 @@ const adminUpsertAttendance = async (req, res, next) => {
     if (record.loginTime && record.logoutTime) {
       const elapsed            = Math.round((record.logoutTime - record.loginTime) / 60000);
       record.totalBreakMinutes = calcBreakMinutes(record.breaks);
-      record.totalWorkMinutes  = Math.max(0, elapsed - record.totalBreakMinutes);
+      record.totalWorkMinutes  = calcWorkMinutes(record, record.logoutTime);
       record.status            = "logged_out";
     }
 
@@ -1003,7 +1025,7 @@ const exportAttendance = async (req, res, next) => {
       // which can silently disagree with what the live app screens show.
       checkIn      : rec.loginTime  ? new Date(rec.loginTime).toLocaleTimeString("en-IN",  { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" }) : "—",
       checkOut     : rec.logoutTime ? new Date(rec.logoutTime).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" }) : "—",
-      workingHours : formatWorkHours(rec.totalWorkMinutes),
+      workingHours : formatWorkHours(reportWorkMinutes(rec)),
       breakMinutes : calcManualBreakMinutes(rec.breaks),
       // FIX: "Idle Time" (auto-computed Auto-Idle gaps) must not fall back to
       // idealTime (the employee's self-declared planned shift text) — these
