@@ -425,6 +425,9 @@ const clockOut = async (req, res, next) => {
     const record = await Attendance.findOne({ user: req.user._id, date });
     if (!record || !record.loginTime)
       return res.status(400).json({ message: "Not clocked in." });
+    // FIX: a second Clock Out (double-tap, or web after phone) moved the
+    // clock-out time later and counted the gap as work. Already out → no change.
+    if (record.logoutTime) return res.status(200).json(record);
 
     // Close any open break
     if (record.activeBreakIndex !== null) {
@@ -488,8 +491,22 @@ const startBreak = async (req, res, next) => {
     const record = await Attendance.findOne({ user: req.user._id, date });
     if (!record || !record.loginTime || record.logoutTime)
       return res.status(400).json({ message: "Not clocked in." });
-    if (record.activeBreakIndex !== null)
-      return res.status(400).json({ message: "Already on break." });
+    if (record.activeBreakIndex !== null) {
+      const cur = record.breaks[record.activeBreakIndex];
+      const curIsIdle = record.status === "idle" || (cur && cur.reason === "Auto Idle");
+      // Already idle and another Auto-Idle request arrives → nothing to do.
+      if (reason === "Auto Idle") return res.status(200).json(record);
+      // FIX: tapping "Take Break" right after coming back while the server had
+      // already marked the agent idle failed with "Already on break.". Close
+      // the idle period now and start the real break from the same moment.
+      if (curIsIdle && cur && !cur.endTime) {
+        cur.endTime = new Date();
+        cur.durationMinutes = Math.round((cur.endTime - cur.startTime) / 60000);
+        record.activeBreakIndex = null;
+      } else {
+        return res.status(400).json({ message: "Already on break." });
+      }
+    }
 
     // FIX (mobile/web not in sync): an employee working from ONE device
     // (say, the mobile app, pinging /attendance/ping every 60s while they
@@ -509,14 +526,18 @@ const startBreak = async (req, res, next) => {
       return res.status(200).json(record);
     }
 
+    const lastBr = record.breaks[record.breaks.length - 1];
+    const continuesIdle = reason !== "Auto Idle" && lastBr && lastBr.endTime
+      && (Date.now() - new Date(lastBr.endTime).getTime()) < 2000;
     record.breaks.push({
-      startTime: new Date(),
+      startTime: continuesIdle ? lastBr.endTime : new Date(),   // no gap after an idle period
       reason,
       // New auto-idle breaks start pending a remark; manual breaks don't need one.
       remarkStatus: reason === "Auto Idle" ? "pending" : "not_required",
     });
     record.activeBreakIndex = record.breaks.length - 1;
     record.status = reason === "Auto Idle" ? "idle" : "on_break";
+    record.totalBreakMinutes = calcBreakMinutes(record.breaks);
     await record.save();
     // Either way (manual break or idle), the live-activity clock should
     // stop — neither state should keep counting as "active" for the
