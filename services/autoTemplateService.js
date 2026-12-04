@@ -10,7 +10,7 @@
 
 const axios          = require("axios");
 const Company        = require("../models/Company");
-const { findTemplate } = require("./msg91TemplateService");
+const { findTemplate, templateHasDocHeader } = require("./msg91TemplateService");
 const WhatsAppConfig = require("../models/WhatsAppConfig");
 const SmsConfig      = require("../models/SmsConfig");
 const EmailLog       = require("../models/EmailLog");
@@ -439,7 +439,10 @@ async function sendAutoWhatsApp({ companyId, lead, whatsappSettings, forceSend =
     // with a DEFAULT_BROCHURE_URL env fallback (set it once in Render to cover
     // all companies without editing Mongo).
     const tmplName    = (templateName || "").trim();
-    const needsDocHdr = TEMPLATES_WITH_DOC_HEADER.has(tmplName);
+    // Header type comes from the synced MSG91 template (what Meta approved),
+    // so any template created WITH a document header gets the brochure —
+    // not only the names hard-coded in TEMPLATES_WITH_DOC_HEADER.
+    const needsDocHdr = await templateHasDocHeader(companyId, tmplName, TEMPLATES_WITH_DOC_HEADER);
     const brochureUrl = needsDocHdr
       ? (config.msg91BrochureUrl || process.env.DEFAULT_BROCHURE_URL || "")
       : "";

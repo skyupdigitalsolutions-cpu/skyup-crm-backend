@@ -11,7 +11,7 @@ const WhatsAppMessage = require("../models/WhatsAppMessage");
 const WhatsAppSendLog  = require("../models/WhatsAppSendLog");
 const WhatsAppTemplate = require("../models/WhatsAppTemplate");
 const { extractBodyText, substitute } = require("../utils/templateContentResolver");
-const { fetchLiveTemplateBody, syncTemplatesForCompany } = require("../services/msg91TemplateService");
+const { fetchLiveTemplateBody, syncTemplatesForCompany, templateHasDocHeader } = require("../services/msg91TemplateService");
 const { getLeadDisplayName, isRealName } = require("../utils/getLeadDisplayName");
 const { notifyWhatsAppLeadCreated } = require("../services/telegramService");
 
@@ -72,8 +72,9 @@ const TEMPLATES_WITH_DOC_HEADER = new Set(["crm_followup_leads"]);
 
 // Build the msg91Components object for a template send, attaching the
 // document header ONLY when the template actually needs one.
-function buildMsg91Components({ templateName, brochureUrl, bodyParam }) {
-  const needsDocHdr = TEMPLATES_WITH_DOC_HEADER.has((templateName || "").trim());
+function buildMsg91Components({ templateName, brochureUrl, bodyParam, needsDocHdr }) {
+  if (needsDocHdr === undefined)
+    needsDocHdr = TEMPLATES_WITH_DOC_HEADER.has((templateName || "").trim());
   // Use bodyParam only when it looks like a real person's name. If it's blank,
   // a raw phone number, or a system token (e.g. "SJSJASSS"), fall back to
   // "Sir/Madam" so the template greeting is always polite and legible.
@@ -497,14 +498,13 @@ const sendTemplate = async (req, res, next) => {
         const namespace = config.msg91Namespace || "";
         const brochureUrl = config.msg91BrochureUrl || "";
 
-        const needsDocHdr = TEMPLATES_WITH_DOC_HEADER.has((templateName || "").trim());
+        const needsDocHdr = await templateHasDocHeader(companyId, templateName, TEMPLATES_WITH_DOC_HEADER);
         if (needsDocHdr && !brochureUrl) {
           return res.status(400).json({
             error:
               `Template "${templateName}" requires a document header, but no Brochure URL is configured ` +
               `for this company. Go to Communications → Integrations → WhatsApp and set the Brochure URL ` +
-              `(a public PDF link), or remove "${templateName}" from TEMPLATES_WITH_DOC_HEADER if the ` +
-              `approved template doesn't actually have a document header.`,
+              `(a public PDF link), or use a template without a document header.`,
           });
         }
 
@@ -512,6 +512,7 @@ const sendTemplate = async (req, res, next) => {
           templateName,
           brochureUrl,
           bodyParam: conversation.contactName,
+          needsDocHdr,
         });
         if (
           reqComponents &&
@@ -801,14 +802,13 @@ const startConversation = async (req, res, next) => {
         const namespace = config.msg91Namespace || "";
         const brochureUrl = config.msg91BrochureUrl || "";
 
-        const needsDocHdr = TEMPLATES_WITH_DOC_HEADER.has((templateName || "").trim());
+        const needsDocHdr = await templateHasDocHeader(companyId, templateName, TEMPLATES_WITH_DOC_HEADER);
         if (needsDocHdr && !brochureUrl) {
           return res.status(400).json({
             error:
               `Template "${templateName}" requires a document header, but no Brochure URL is configured ` +
               `for this company. Go to Communications → Integrations → WhatsApp and set the Brochure URL ` +
-              `(a public PDF link), or remove "${templateName}" from TEMPLATES_WITH_DOC_HEADER if the ` +
-              `approved template doesn't actually have a document header.`,
+              `(a public PDF link), or use a template without a document header.`,
           });
         }
 
@@ -816,6 +816,7 @@ const startConversation = async (req, res, next) => {
           templateName,
           brochureUrl,
           bodyParam: contactName?.trim() ? contactName : lead?.name,
+          needsDocHdr,
         });
         if (components && Array.isArray(components) && components.length > 0)
           msg91Components = components;
@@ -996,11 +997,21 @@ const _sendTemplateToPhone = async ({
   const provider = config.provider || "msg91";
   if (provider === "msg91") {
     const namespace = config.msg91Namespace || "";
-    const brochureUrl = config.msg91BrochureUrl || "";
+    const brochureUrl = config.msg91BrochureUrl || process.env.DEFAULT_BROCHURE_URL || "";
+    const needsDocHdr = await templateHasDocHeader(config.company, templateName, TEMPLATES_WITH_DOC_HEADER);
+    if (needsDocHdr && !brochureUrl) {
+      // Fail loudly here instead of letting WhatsApp reject it with
+      // "header: Format mismatch, expected DOCUMENT, received UNKNOWN".
+      throw new Error(
+        `Template "${templateName}" has a document header but no Brochure URL is configured. ` +
+        `Set it in Communications → Integrations → WhatsApp.`
+      );
+    }
     const msg91Components = buildMsg91Components({
       templateName,
       brochureUrl,
       bodyParam: contactName,
+      needsDocHdr,
     });
     const resp = await axios.post(
       "https://control.msg91.com/api/v5/whatsapp/whatsapp-outbound-message/bulk/",

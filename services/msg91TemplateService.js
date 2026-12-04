@@ -500,6 +500,60 @@ async function findTemplate(companyId, name) {
 }
 
 /**
+ * Read the HEADER format of a template from MSG91's raw payload.
+ * Returns "DOCUMENT" | "IMAGE" | "VIDEO" | "TEXT" | "LOCATION", "NONE" when
+ * the payload clearly lists components but has no header, or null when the
+ * shape is not recognised (caller should fall back to its own default).
+ *
+ * MSG91 nests components differently per endpoint (top-level `components`,
+ * `languages[].components`, `languages[].code`, …), so this walks the whole
+ * object looking for a component whose type is HEADER.
+ */
+function getHeaderFormat(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  let header = null;
+  let sawBody = false;
+  const seen = new Set();
+
+  (function walk(node, depth) {
+    if (header || !node || typeof node !== "object" || depth > 8 || seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) { node.forEach((n) => walk(n, depth + 1)); return; }
+    const kind = String(node.type || node.component_type || "").toUpperCase();
+    if (kind === "HEADER") { header = node; return; }
+    if (kind === "BODY") sawBody = true;
+    for (const v of Object.values(node)) walk(v, depth + 1);
+  })(raw, 0);
+
+  if (header) {
+    const fmt = String(
+      header.format || header.header_type || header.media_type || header.headerType || ""
+    ).toUpperCase().trim();
+    return fmt || "TEXT";
+  }
+  return sawBody ? "NONE" : null;
+}
+
+/**
+ * Does this template need a DOCUMENT header on send?
+ * Source of truth is the synced MSG91 template (what Meta actually approved).
+ * `fallbackNames` (the old hard-coded list) still counts, so templates whose
+ * payload shape we cannot parse keep working exactly as before.
+ */
+async function templateHasDocHeader(companyId, name, fallbackNames = new Set()) {
+  const tmpl = String(name || "").trim();
+  if (!tmpl) return false;
+  if (fallbackNames.has(tmpl)) return true;
+  try {
+    const cached = await findTemplate(companyId, tmpl);
+    return getHeaderFormat(cached?.raw) === "DOCUMENT";
+  } catch (e) {
+    console.warn(`[msg91Templates] header lookup failed for "${tmpl}":`, e.message);
+    return false;
+  }
+}
+
+/**
  * Fetch ONE template's real approved body text LIVE from MSG91 — not the
  * local cache. Used for the "View" content modal so a lead's actual sent
  * template always shows the true wording, even for a template that hasn't
@@ -573,6 +627,8 @@ module.exports = {
   probeTemplateEndpoints,
   fetchRaw,
   findTemplate,
+  getHeaderFormat,
+  templateHasDocHeader,
   fetchLiveTemplateBody,
   parseNurtureName,
   countBodyVariables,
