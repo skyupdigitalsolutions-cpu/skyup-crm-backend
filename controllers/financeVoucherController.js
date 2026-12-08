@@ -79,8 +79,13 @@ async function listVouchers(req, res) {
     }
     const vouchers = await FinanceVoucher.find(q).sort({ voucherDate: -1, seq: -1 }).limit(500).lean();
     const heads = await FinanceVoucher.distinct("debitAccountHead", { company });
-    const activeTotal = r2(vouchers.filter((v) => v.status === "active").reduce((a, v) => a + v.payableTotal, 0));
-    res.json({ success: true, vouchers, heads, summary: { count: vouchers.length, payable: activeTotal } });
+    // Totals over EVERY matching voucher, not just the 500 shown.
+    const [agg] = await FinanceVoucher.aggregate([
+      { $match: { ...q, company: new mongoose.Types.ObjectId(company) } },
+      { $group: { _id: null, count: { $sum: 1 }, payable: { $sum: { $cond: [{ $eq: ["$status", "active"] }, "$payableTotal", 0] } } } },
+    ]);
+    const count = agg ? agg.count : vouchers.length;
+    res.json({ success: true, vouchers, heads, summary: { count, shown: vouchers.length, payable: r2(agg ? agg.payable : 0) } });
   } catch (e) { fail(res, 500, "Could not load vouchers."); }
 }
 
