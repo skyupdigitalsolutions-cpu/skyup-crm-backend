@@ -102,6 +102,7 @@ const { startFollowUpPingJob }        = require('./jobs/followUpDailyPingJob');
 const { startLeadAIAnalysisJob }      = require('./jobs/leadAIAnalysisJob');
 const { startFestivalCampaignJob }    = require('./jobs/festivalCampaignJob'); // NEW — fires scheduled festival template blasts on their due date
 const { startFinanceFollowUpJob }      = require('./jobs/financeFollowUpJob');
+const { startPmSyncJob }               = require('./jobs/pmSyncJob');               // Skyup: project management link (nightly)
 const { startToolRenewalJob }          = require('./jobs/toolRenewalJob');          // Finance Dashboard — subscription renewal reminders    // NEW — Finance Dashboard payment follow-up reminders
 const { startScreenshotAutoJob }       = require('./jobs/screenshotAutoJob');     // NEW — auto-read WhatsApp screenshots + AI analysis
 const { startLeadAutoAnalysisJob }     = require('./jobs/leadAutoAnalysisJob');   // NEW — Auto AI Intelligence sweep
@@ -695,6 +696,7 @@ connectDB().then(() => {
     startLeadAIAnalysisJob();     // AI Lead Outcome Intelligence — processes pending analyses every 2 min
     startFestivalCampaignJob();   // Festival Campaigns — checks every 15 min (IST) for scheduled festive blasts due today
     startToolRenewalJob();        // Finance Dashboard — subscription renewal reminders
+    startPmSyncJob();             // Skyup: CRM ↔ project management sync (nightly 2:30 AM IST)
     startFinanceFollowUpJob();    // Finance Dashboard — payment follow-up reminders (every 15 min, from 9:30 AM IST)
     startScreenshotAutoJob();     // Auto WhatsApp Screenshot AI — sweeps for unread screenshots (every 5 min)
     startLeadAutoAnalysisJob();   // Auto AI Intelligence — queues analyses for new / changed leads (every 5 min)
