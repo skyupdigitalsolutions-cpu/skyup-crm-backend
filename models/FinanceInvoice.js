@@ -23,6 +23,9 @@ const paymentSchema = new mongoose.Schema(
     paidOn:         { type: Date, required: true, default: Date.now },
     method:         { type: String, default: "", trim: true },    // cash | upi | bank | cheque | card | other
     reference:      { type: String, default: "", trim: true },    // txn id / cheque no.
+    // Typed in by finance from their own receipt series (never generated);
+    // unique per company. A receipt can only be printed once it has one.
+    receiptNumber:  { type: String, default: "", trim: true, maxlength: 40 },
     note:           { type: String, default: "", trim: true },
     recordedBy:     { type: mongoose.Schema.Types.ObjectId, default: null },
     recordedByName: { type: String, default: "" },
@@ -84,6 +87,21 @@ const financeInvoiceSchema = new mongoose.Schema(
     quotation:         { type: mongoose.Schema.Types.ObjectId, ref: "Quotation", default: null },
     quotationNumber:   { type: String, default: "" },
     quotationAccepted: { type: Boolean, default: false },
+    // true once finance changes the service amounts by hand. Amounts that only
+    // came from the lead's deal value or a quotation can still be replaced
+    // when a quotation is accepted; hand-typed ones never are.
+    amountsEditedByHand: { type: Boolean, default: false },
+    // Date printed on the invoice. Set when the invoice number is first added
+    // (finance can change it); older invoices fall back to when they were made.
+    invoiceDate: { type: Date, default: null },
+    // Cancelled by the system because its lead stopped being "converted"
+    // (reopened automatically if the lead is converted again).
+    autoCancelled: { type: Boolean, default: false },
+    // Project management link (Skyup): client/project there, and the push status
+    pmClientId:  { type: String, default: null },
+    pmProjectId: { type: String, default: null },
+    pmPushedAt:  { type: Date, default: null },
+    pmPushError: { type: String, default: "" },
     // Where the client came from (e.g. Google Ads, Referral) and, for a
     // referral, who referred them.
     clientSource: { type: String, default: "", trim: true, maxlength: 60 },
