@@ -227,7 +227,17 @@ const syncCallLogs = async (req, res) => {
       if (normS) leadMapBySecondary.set(normS, { ...lead, _matchedAs: "Secondary" });
     }
 
-    const docs = batch.map((log) => {
+    // FIX (calls missing): one unusable row (no number / unreadable time) used
+    // to fail the whole batch, and the phone resent the same failing batch
+    // forever. Such rows are now skipped and the rest are saved.
+    const nowMs = Date.now();
+    const usable = batch.filter((log) => {
+      const t = parseInt(log && log.timestamp, 10);
+      return log && String(log.phoneNumber || '').trim() && Number.isFinite(t) && t > 1420070400000 && t < nowMs + 24 * 60 * 60 * 1000;
+    });
+    const skipped = batch.length - usable.length;
+
+    const docs = usable.map((log) => {
       const normalized  = normalizePhone(log.phoneNumber || '');
       // Prefer primary match; fall back to secondary
       const matchedLead =
@@ -255,7 +265,17 @@ const syncCallLogs = async (req, res) => {
         upsert:  true,
       },
     }));
-    const result = await MobileCallLog.bulkWrite(ops);
+    // ordered:false → one failing row doesn't stop the others. A duplicate-key
+    // error only means the call is already stored (two syncs raced) — success.
+    let result;
+    try {
+      result = ops.length ? await MobileCallLog.bulkWrite(ops, { ordered: false }) : { upsertedCount: 0 };
+    } catch (e) {
+      const errs = (e && (e.writeErrors || (e.result && e.result.getWriteErrors && e.result.getWriteErrors()))) || [];
+      const onlyDup = (e && e.code === 11000) || (errs.length > 0 && errs.every((w) => (w.code || (w.err && w.err.code)) === 11000));
+      if (!onlyDup) throw e;
+      result = { upsertedCount: (e.result && (e.result.upsertedCount ?? (e.result.nUpserted || 0))) || 0 };
+    }
 
     // Remark already typed on the lead before this call reached the server →
     // attach it now so the call never shows as "Remark pending".
@@ -336,7 +356,8 @@ const syncCallLogs = async (req, res) => {
 
     res.json({
       message: 'Synced successfully',
-      synced:  batch.length,
+      synced:  usable.length,
+      skipped,
       inserted: result.upsertedCount,
       callHistoryUpdated: callHistoryPushCount,
     });
