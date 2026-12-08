@@ -133,18 +133,35 @@ const mapToLeadSchema = (parsedFields, config, leadgenId, assignedUserId) => {
     "email", "email_address", "email_id",
   ]);
 
+  // FIX: parseFieldData() keeps each answer under BOTH Meta's original name
+  // ("Full Name") and a normalised one ("full_name"). Checking the raw key let
+  // the original-name copy through: name/phone/email were counted as extra
+  // questions and every answer with capitals or spaces was saved twice in the
+  // remark. Keep one entry per normalised question.
+  const normQ = (k) => String(k).toLowerCase().replace(/\s+/g, "_");
+  const seenQ = new Set();
+  const extraEntries = Object.entries(parsedFields).filter(([k]) => {
+    const n = normQ(k);
+    if (STANDARD_META_KEYS.has(n) || seenQ.has(n)) return false;
+    seenQ.add(n);
+    return true;
+  });
+
   // Collect all non-standard (custom campaign) field values
-  const extraAnswers = Object.entries(parsedFields)
-    .filter(([k]) => !STANDARD_META_KEYS.has(k))
-    .map(([, v]) => v);
+  const extraAnswers = extraEntries.map(([, v]) => v);
 
   const totalCampaignQuestions = extraAnswers.length;
 
   // Build remark from extra fields
-  const extraFields = Object.entries(parsedFields)
-    .filter(([k]) => !STANDARD_META_KEYS.has(k))
+  const extraFields = extraEntries
     .map(([k, v]) => `${k.replace(/_/g, " ")}: ${v}`)
     .join(" | ");
+
+  // The form's own "company name" question fills the lead's Business name.
+  const businessName = String(
+    parsedFields["company_name"] || parsedFields["company"] || parsedFields["business_name"] ||
+    parsedFields["company_name_"] || ""
+  ).trim();
 
   const name =
     parsedFields["full_name"] ||
@@ -172,6 +189,7 @@ const mapToLeadSchema = (parsedFields, config, leadgenId, assignedUserId) => {
     name,
     mobile,
     email,
+    ...(businessName ? { businessName } : {}),
     source:      "Meta",
     campaign:    config.campaignName,
     adSetName:   config.adSetName || "",
