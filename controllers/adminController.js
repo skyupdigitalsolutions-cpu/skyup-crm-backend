@@ -510,6 +510,18 @@ const deleteCompanyUser = async (req, res) => {
     const user = existsAtAll;
     await User.findByIdAndDelete(req.params.id);
 
+    // Finance: their payment follow-ups would otherwise point at nobody and the
+    // reminders would stop. Unassign them (finance sees "unassigned" and can
+    // pick a new owner; reminders go to the lead's admin meanwhile).
+    try {
+      const FinanceInvoice = require("../models/FinanceInvoice");
+      await FinanceInvoice.updateMany(
+        { company: req.admin.company._id, assignedTo: user._id },
+        { $set: { assignedTo: null, assignedToName: "", followUpReminderDay: null },
+          $push: { remarks: { text: `Follow-up owner ${user.name || "employee"} was removed from the CRM — choose a new owner.`, kind: "system", byName: "System", byRole: "system", at: new Date() } } }
+      );
+    } catch (e) { /* never block the delete */ }
+
     // Team Lead removed → their members report to the admin directly again.
     if (user.isTeamLead) {
       await User.updateMany({ company: req.admin.company._id, teamLead: user._id }, { $set: { teamLead: null } });
