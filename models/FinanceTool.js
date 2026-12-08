@@ -40,4 +40,27 @@ const financeToolSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 financeToolSchema.index({ company: 1, renewalDate: 1 });
+// Next renewal for an auto-renewing subscription whose date has passed: step
+// forward by its billing cycle until it is today or later (IST days). Returns
+// null when nothing should change (no date, one-time, not auto-renewing, or
+// still in the future). Month ends are kept sane: 31 Jan + 1 month = 28/29 Feb.
+const CYCLE_MONTHS = { monthly: 1, quarterly: 3, "half-yearly": 6, yearly: 12 };
+const istDay = (d) => new Date(new Date(d).getTime() + 330 * 60000).toISOString().slice(0, 10);
+function rolledRenewalDate(tool, now = new Date()) {
+  const step = CYCLE_MONTHS[tool && tool.billingCycle];
+  if (!tool || !tool.renewalDate || tool.autoRenews === false || !step) return null;
+  const today = istDay(now);
+  if (istDay(tool.renewalDate) >= today) return null;
+  const start = new Date(tool.renewalDate);
+  const day = start.getUTCDate();
+  let d = start;
+  for (let n = step; n <= 12 * 50 && istDay(d) < today; n += step) {
+    const y = start.getUTCFullYear(), m = start.getUTCMonth() + n;
+    const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+    d = new Date(Date.UTC(y, m, Math.min(day, last), start.getUTCHours(), start.getUTCMinutes()));
+  }
+  return d;
+}
+financeToolSchema.statics.rolledRenewalDate = rolledRenewalDate;
+
 module.exports = mongoose.model("FinanceTool", financeToolSchema);
