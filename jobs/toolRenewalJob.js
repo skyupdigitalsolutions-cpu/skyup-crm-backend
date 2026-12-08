@@ -29,14 +29,21 @@ async function runToolRenewalReminders() {
   const now = Date.now();
   for (const companyId of companyIds) {
     const tools = await FinanceTool.find({ company: companyId, active: { $ne: false }, renewalDate: { $ne: null } }).lean();
+    // Auto-renewing subscriptions that already renewed move to the next date,
+    // so they aren't reported as overdue every day.
+    for (const t of tools) {
+      const next = FinanceTool.rolledRenewalDate(t);
+      if (next) { t.renewalDate = next; await FinanceTool.updateOne({ _id: t._id }, { $set: { renewalDate: next } }); }
+    }
     const due = tools.filter((t) => {
       if (t.renewalReminderDay === day) return false;                       // already reminded today
       const days = Math.ceil((new Date(t.renewalDate).getTime() - now) / 86400000);
       return days <= (t.reminderDays ?? 7);                                 // within the reminder window (incl. overdue)
     });
     if (!due.length) continue;
-    // recipients: finance-enabled admins of this company
-    const recipients = await Admin.find({ company: companyId }).select("name role fcmToken _id").lean();
+    // Company admins and finance users with panel access — not marketing users.
+    const recipients = (await Admin.find({ company: companyId, isActive: { $ne: false } }).select("name role fcmToken financeAccess _id").lean())
+      .filter((a) => a.role === "super_admin" || a.role === "admin" || (a.role === "finance_user" && a.financeAccess === true));
     const fmt = (d) => new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
     const items = due.map((t) => ({ id: String(t._id), name: t.name, when: fmt(t.renewalDate), cost: t.cost }));
     for (const r of recipients) {
