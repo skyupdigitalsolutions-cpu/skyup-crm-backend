@@ -31,6 +31,15 @@ const financeEmployeeSchema = new mongoose.Schema({
 
   bankName:    { type: String, default: "", trim: true },
   bankAcNo:    { type: String, default: "", trim: true },
+  ifsc:        { type: String, default: "", trim: true, uppercase: true },
+  pan:         { type: String, default: "", trim: true, uppercase: true },
+  uan:         { type: String, default: "", trim: true },
+  esic:        { type: String, default: "", trim: true },
+  // Linked to an employee in the project management app (Skyup). Synced
+  // fields are refreshed from there; everything else stays as finance set it.
+  pmUserId:    { type: String, default: null, index: true },
+  pmStatus:    { type: String, default: "" },
+  pmSyncedAt:  { type: Date, default: null },
 
   assets:      { type: [assetSchema], default: [] },
   tools:       { type: [toolSchema], default: [] },
