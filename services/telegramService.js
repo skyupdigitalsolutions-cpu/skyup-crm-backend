@@ -174,8 +174,62 @@ async function buildMessage(lead, companyName) {
     `🌐 <b>Platform:</b> ${escapeHtml(platform)}\n` +
     `📋 <b>Source:</b> ${escapeHtml(lead.source || '—')}\n` +
     `👷 <b>Assigned To:</b> ${escapeHtml(assignedTo)}\n` +
+    formAnswersBlock(lead) +
     `🕐 <b>Time:</b> ${now}`
   );
+}
+
+// ── Lead form answers for Telegram ───────────────────────────────────────────
+// FIX ("required details are not fetching in Telegram"): the alerts only ever
+// printed name, phone, campaign and source. The answers to the ad form's own
+// questions (software type, start time, budget, company name, email, city …)
+// are saved on the lead — in its first remark as "question: answer | …" (Meta)
+// or one "question: answer" per line (Google Ads) — but were never put into
+// the message. They are now listed under "Form answers". initialRemark is used
+// first because a later call remark overwrites `remark`.
+const FORM_SKIP = /^(full_?name|first_?name|last_?name|name|phone(_?number)?|mobile(_?number)?|contact(_?number)?|whatsapp(_?number)?|tel(ephone)?|cell(_?number)?|mob|ph|number|email(_?address|_?id)?|id|created_?time|ad_?id|ad_?name|adset_?id|adset_?name|campaign_?id|campaign_?name|form_?id|form_?name|is_?organic|platform|lead_?status|inbox_?url)$/i;
+
+function humanQuestion(k) {
+  const t = String(k || '').replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+function formAnswers(lead) {
+  const out = [];
+  const seen = new Set();
+  const add = (k, v) => {
+    const val = String(v == null ? '' : v).trim();
+    if (!val || val.startsWith('enc:')) return;
+    const norm = String(k).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+    if (!norm || FORM_SKIP.test(norm) || seen.has(norm)) return;
+    seen.add(norm);
+    out.push([humanQuestion(k), val.length > 200 ? val.slice(0, 197) + '…' : val]);
+  };
+  const text = String((lead && (lead.initialRemark || lead.remark)) || '');
+  for (const part of text.split(/\s+\|\s+|\n/)) {
+    const m = /^\s*([^:]{2,200}?)\s*:\s*(.+?)\s*$/.exec(part);
+    if (m) add(m[1], m[2]);
+  }
+  if (lead && lead.businessName) add('company_name', lead.businessName);
+  const cf = lead && lead.customFields;
+  const cfEntries = cf instanceof Map ? [...cf.entries()] : Object.entries(cf || {});
+  for (const [k, v] of cfEntries) if (v != null && typeof v !== 'object') add(k, v);
+  return out.slice(0, 15);
+}
+
+// Email (if any) + the form answers, ready to drop into a message.
+function formAnswersBlock(lead) {
+  const lines = [];
+  const email = lead && lead.email && !String(lead.email).startsWith('enc:') ? String(lead.email) : '';
+  if (email) lines.push(`✉️ <b>Email:</b> ${escapeHtml(email)}`);
+  const answers = formAnswers(lead);
+  if (answers.length) {
+    lines.push('', '📝 <b>Form answers</b>');
+    for (const [q, a] of answers) lines.push(`• <b>${escapeHtml(q)}</b>\n   ${escapeHtml(a)}`);
+  }
+  let block = lines.length ? lines.join('\n') + '\n\n' : '';
+  if (block.length > 3000) block = block.slice(0, 2990) + '…\n\n';   // Telegram limit is 4096 per message
+  return block;
 }
 
 // Minimal HTML escaping to avoid Telegram parse errors
@@ -278,6 +332,7 @@ function buildEmployeeMessage(lead, employeeName) {
     `🔥 <b>Quality:</b> ${escapeHtml(quality)}\n` +
     `📌 <b>Status:</b> ${escapeHtml(status)}\n` +
     `👷 <b>Assigned To:</b> ${escapeHtml(employeeName)}\n` +
+    formAnswersBlock(lead) +
     `🕐 <b>Time:</b> ${now}`
   );
 }
@@ -408,6 +463,7 @@ function buildAdminCampaignMessage(lead, adminName, companyName) {
     `📣 <b>Campaign:</b> ${escapeHtml(campaign)}\n` +
     `🌐 <b>Platform:</b> ${escapeHtml(platform)}\n` +
     `📋 <b>Source:</b> ${escapeHtml(lead.source || '—')}\n` +
+    formAnswersBlock(lead) +
     `🕐 <b>Time:</b> ${now}\n\n` +
     `<i>— Notified to: ${escapeHtml(adminName)}</i>`
   );
