@@ -988,19 +988,41 @@ function emitLeadUpdated(leadId, userId) {
     }, 800));
   } catch (_) { /* never block a save */ }
 }
+// FIX (finance): a lead that reaches a "won" status used to show up on the
+// Finance Dashboard only on its next load after a 60-second throttle. Now the
+// save itself queues an invoice sync for the company (debounced, never throws).
+const _finSyncTimers = new Map();
+function queueFinanceSync(doc) {
+  try {
+    if (!doc || !doc.company || !doc.status) return;
+    const svc = require("../services/customizationService");
+    const won = svc.statusKeysByCategory(svc.peekCustomization(doc.company), "won").map((k) => String(k).toLowerCase());
+    if (!won.includes(String(doc.status).toLowerCase())) return;
+    const key = String(doc.company._id || doc.company);
+    clearTimeout(_finSyncTimers.get(key));
+    _finSyncTimers.set(key, setTimeout(() => {
+      _finSyncTimers.delete(key);
+      require("../services/financeService").syncConvertedLeads(key, { force: true }).catch(() => {});
+    }, 1500));
+  } catch (_) { /* never block a save */ }
+}
 leadSchema.post('findOneAndUpdate', function (doc) {
   if (doc && doc._id) emitLeadUpdated(doc._id, doc.user && (doc.user._id || doc.user));
+  queueFinanceSync(doc);
 });
 leadSchema.post('save', function (doc) {
   if (doc && doc._id) emitLeadUpdated(doc._id, doc.user && (doc.user._id || doc.user));
+  queueFinanceSync(doc);
 });
 leadSchema.post('updateOne', async function () {
   try {
-    if (!global._io) return;
+    const upd = (this.getUpdate && this.getUpdate()) || {};
+    const touchesStatus = "status" in upd || (upd.$set && "status" in upd.$set);
+    if (!global._io && !touchesStatus) return;
     const q = this.getQuery ? this.getQuery() : null;
     if (!q || !q._id) return;
-    const d = await this.model.findOne({ _id: q._id }).select('user').lean();
-    if (d) emitLeadUpdated(d._id, d.user);
+    const d = await this.model.findOne({ _id: q._id }).select('user company status').lean();
+    if (d) { emitLeadUpdated(d._id, d.user); if (touchesStatus) queueFinanceSync(d); }
   } catch (_) {}
 });
 
