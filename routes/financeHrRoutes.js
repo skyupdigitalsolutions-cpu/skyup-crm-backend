@@ -9,6 +9,14 @@ const cv = require("../controllers/financeCredentialController");
 
 router.use(protectFinanceOrDeveloper);
 
+// Project management link (Skyup only — see services/pmIntegrationService.js)
+const pmc = require("../controllers/financePmController");
+router.get ("/pm/status", pmc.status);
+router.post("/pm/sync", pmc.sync);
+router.get ("/pm/attendance", pmc.attendance);
+router.get ("/pm/clients", pmc.clients);
+router.post("/pm/push/:invoiceId", pmc.push);   // "Send to project management" (finance clicks it)
+
 // Payment vouchers (printed like the paper voucher book)
 router.get ("/vouchers",            pv.listVouchers);
 router.post("/vouchers",            pv.createVoucher);
