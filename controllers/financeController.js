@@ -73,6 +73,33 @@ async function resolveAssignee(cid, assignedTo) {
   return { assignedTo: u._id, assignedToName: u.name || "" };
 }
 
+// "SDS/26-27/041" and "sds/26-27/041 " are the same number.
+async function numberTaken(cid, number, exceptId = null) {
+  const q = { company: cid, invoiceNumber: new RegExp(`^${esc(number)}$`, "i") };
+  if (exceptId) q._id = { $ne: exceptId };
+  return !!(await FinanceInvoice.exists(q));
+}
+
+// Receipt numbers: typed by hand, unique per company (capitals/spaces ignored).
+// Returns { value } or { error }. exceptPaymentId lets a payment keep its own.
+async function cleanReceiptNumber(cid, raw, exceptPaymentId = null) {
+  const v = String(raw ?? "").trim();
+  if (!v) return { value: "" };
+  if (v.length > 40) return { error: "Receipt number is too long (max 40 characters)." };
+  const match = { receiptNumber: new RegExp(`^${esc(v)}$`, "i") };
+  if (exceptPaymentId) match._id = { $ne: new mongoose.Types.ObjectId(String(exceptPaymentId)) };
+  if (await FinanceInvoice.exists({ company: cid, payments: { $elemMatch: match } })) return { error: `Receipt number ${v} is already used. Choose a different one.` };
+  return { value: v };
+}
+
+// A payment can't be dated in the future (IST calendar day).
+function paymentDay(value) {
+  const d = value ? fin.parseDay(value) : fin.parseDay(new Date());
+  if (!d) return { error: "Invalid payment date" };
+  if (istDayKey(d) > fin.todayKey()) return { error: "A payment date can't be in the future." };
+  return { date: d };
+}
+
 function parseFollowUp(value) {
   if (value === null || value === "" ) return { date: null };
   const d = fin.parseDay(value);
@@ -153,7 +180,7 @@ function buildFilter(cid, q) {
   const term = String(q.q || "").trim().slice(0, 80);
   if (term) {
     const rx = new RegExp(esc(term), "i");
-    f.$or = [{ invoiceNumber: rx }, { customerName: rx }, { businessName: rx }, { assignedToName: rx }, { service: rx }, { referredBy: rx }];
+    f.$or = [{ invoiceNumber: rx }, { customerName: rx }, { businessName: rx }, { assignedToName: rx }, { service: rx }, { referredBy: rx }, { "payments.receiptNumber": rx }];
   }
   return f;
 }
@@ -365,7 +392,9 @@ exports.createInvoice = async (req, res) => {
     const invoiceNumber = String(b.invoiceNumber || "").trim();
     if (!invoiceNumber) return fail(res, 400, "Enter the invoice number.");
     if (invoiceNumber.length > 40) return fail(res, 400, "Invoice number is too long");
-    if (await FinanceInvoice.exists({ company: cid, invoiceNumber })) return fail(res, 409, "That invoice number is already used. Choose a different one.");
+    if (await numberTaken(cid, invoiceNumber)) return fail(res, 409, "That invoice number is already used. Choose a different one.");
+    const invoiceDate = b.invoiceDate ? fin.parseDay(b.invoiceDate) : fin.parseDay(new Date());
+    if (!invoiceDate) return fail(res, 400, "Invalid invoice date");
 
     const sv = fin.cleanServices(b.services);
     if (sv.error) return fail(res, 400, sv.error);
@@ -377,6 +406,23 @@ exports.createInvoice = async (req, res) => {
       base = await FinanceInvoice.findOne({ company: cid, clientId: b.clientId }).sort({ createdAt: -1 }).lean();
       if (!base) return fail(res, 404, "Client not found");
       client = { clientId: base.clientId, lead: base.lead || null, customerName: base.customerName, businessName: base.businessName, clientSource: base.clientSource || "", referredBy: base.referredBy || "" };
+    } else if (b.pmClientId) {
+      // Skyup: a client picked from project management
+      const pm = require("../services/pmIntegrationService");
+      if (!pm.enabledFor(cid)) return fail(res, 400, "Project management isn't linked for this company.");
+      const pc = await require("../models/PmClient").findOne({ company: cid, pmId: String(b.pmClientId) }).lean();
+      if (!pc) return fail(res, 404, "That project management client wasn't found — run Sync from PM.");
+      if (b.pmProjectId && !(pc.projects || []).some((p) => p.pmId === String(b.pmProjectId))) return fail(res, 400, "That project doesn't belong to this client.");
+      // Same PM client again → same CRM client (its invoices stay together)
+      const prev = await FinanceInvoice.findOne({ company: cid, pmClientId: pc.pmId }).sort({ createdAt: -1 }).lean();
+      client = {
+        clientId: prev ? prev.clientId : new mongoose.Types.ObjectId(), lead: prev ? prev.lead || null : null,
+        customerName: pc.name || pc.companyName, businessName: pc.companyName || "",
+        clientSource: "Project management", referredBy: "",
+        clientGSTIN: pc.gstNumber || "", clientAddress: pc.address || "",
+        pmClientId: pc.pmId, pmProjectId: b.pmProjectId ? String(b.pmProjectId) : null,
+      };
+      if (prev) base = prev;
     } else {
       const customerName = String(b.customerName || "").trim();
       if (!customerName) return fail(res, 400, "Customer name is required");
@@ -409,10 +455,12 @@ exports.createInvoice = async (req, res) => {
       lead: client.lead,
       clientId: client.clientId,
       invoiceNumber,
+      invoiceDate,
       customerName: client.customerName,
       businessName: client.businessName,
       clientSource: client.clientSource,
       referredBy: client.referredBy,
+      ...(client.pmClientId ? { pmClientId: client.pmClientId, pmProjectId: client.pmProjectId, pmPushedAt: new Date(), clientGSTIN: client.clientGSTIN, clientAddress: client.clientAddress } : {}),
       services: sv.services,
       description: String(b.description || "").trim(),
       assignedTo: assignee.assignedTo,
@@ -429,9 +477,14 @@ exports.createInvoice = async (req, res) => {
     const first = num(b.initialPayment && b.initialPayment.amount);
     if (first > 0) {
       if (first > inv.totalAmount + 0.005) return fail(res, 400, "First payment is more than the total amount");
+      const pd = paymentDay(b.initialPayment.paidOn);
+      if (pd.error) return fail(res, 400, pd.error);
+      const rn = await cleanReceiptNumber(cid, b.initialPayment.receiptNumber);
+      if (rn.error) return fail(res, 409, rn.error);
       inv.payments.push({
         amount: first,
-        paidOn: (b.initialPayment.paidOn && fin.parseDay(b.initialPayment.paidOn)) || new Date(),
+        paidOn: pd.date,
+        receiptNumber: rn.value,
         method: String(b.initialPayment.method || "").trim(),
         reference: String(b.initialPayment.reference || "").trim(),
         recordedBy: actor.id, recordedByName: actor.name,
@@ -477,13 +530,20 @@ exports.updateInvoice = async (req, res) => {
 
     if (b.description !== undefined) inv.description = String(b.description).trim();
 
+    if (b.invoiceDate !== undefined && b.invoiceDate !== null && b.invoiceDate !== "") {
+      const d = fin.parseDay(b.invoiceDate);
+      if (!d) return fail(res, 400, "Invalid invoice date");
+      if (istDayKey(d) !== (inv.invoiceDate ? istDayKey(inv.invoiceDate) : "")) { changes.push(`invoice date → ${istDayKey(d)}`); inv.invoiceDate = d; }
+    }
+
     if (b.invoiceNumber !== undefined) {
       const v = String(b.invoiceNumber).trim();
       if (!v) return fail(res, 400, "Invoice number cannot be empty");
       if (v.length > 40) return fail(res, 400, "Invoice number is too long");
       if (v !== inv.invoiceNumber) {
-        if (await FinanceInvoice.exists({ company: cid, invoiceNumber: v, _id: { $ne: inv._id } })) return fail(res, 409, "That invoice number is already used. Choose a different one.");
+        if (await numberTaken(cid, v, inv._id)) return fail(res, 409, "That invoice number is already used. Choose a different one.");
         changes.push(inv.invoiceNumber ? `invoice number ${inv.invoiceNumber} → ${v}` : `invoice number set to ${v}`);
+        if (!inv.invoiceNumber && !inv.invoiceDate && b.invoiceDate === undefined) inv.invoiceDate = fin.parseDay(new Date());   // issued today
         inv.invoiceNumber = v;
       }
     }
@@ -493,14 +553,19 @@ exports.updateInvoice = async (req, res) => {
       if (sv.error) return fail(res, 400, sv.error);
       const sum = sv.services.reduce((t, x) => t + x.amount, 0);
       if (sum + 0.005 < inv.paidAmount) return fail(res, 400, `Services total (₹${sum}) can't be lower than what's already paid (₹${inv.paidAmount}).`);
-      inv.services = sv.services;
-      changes.push("services updated");
+      // The edit form always sends the services; only a real change counts.
+      const sig = (list) => JSON.stringify((list || []).map((x) => [String(x.name || "").trim(), Math.round((Number(x.amount) || 0) * 100)]));
+      if (sig(sv.services) !== sig(inv.services)) {
+        inv.services = sv.services;
+        inv.amountsEditedByHand = true;
+        changes.push("services updated");
+      }
     } else if (b.totalAmount !== undefined) {
       // Direct total only for invoices whose services carry no amounts yet
       const t = num(b.totalAmount);
       if (!(t >= 0)) return fail(res, 400, "Total amount must be a valid number");
       if (t + 0.005 < inv.paidAmount) return fail(res, 400, `Total can't be lower than what's already paid (₹${inv.paidAmount}).`);
-      if (t !== inv.totalAmount) { changes.push(`total amount ₹${inv.totalAmount} → ₹${t}`); inv.totalAmount = t; }
+      if (t !== inv.totalAmount) { changes.push(`total amount ₹${inv.totalAmount} → ₹${t}`); inv.totalAmount = t; inv.amountsEditedByHand = true; }
     }
 
     if (b.installmentsPlanned !== undefined) {
@@ -554,12 +619,16 @@ exports.addPayment = async (req, res) => {
     if (!(amount > 0)) return fail(res, 400, "Enter a payment amount greater than 0");
     if (amount > inv.balance + 0.005) return fail(res, 400, `Amount is more than the balance due (₹${inv.balance}).`);
 
-    const paidOn = b.paidOn ? fin.parseDay(b.paidOn) : new Date();
-    if (!paidOn) return fail(res, 400, "Invalid payment date");
+    const pd = paymentDay(b.paidOn);
+    if (pd.error) return fail(res, 400, pd.error);
+    const paidOn = pd.date;
+
+    const rn = await cleanReceiptNumber(String(inv.company), b.receiptNumber);
+    if (rn.error) return fail(res, 409, rn.error);
 
     const actor = actorOf(req);
     inv.payments.push({
-      amount, paidOn,
+      amount, paidOn, receiptNumber: rn.value,
       method: String(b.method || "").trim(),
       reference: String(b.reference || "").trim(),
       note: String(b.note || "").trim(),
@@ -567,7 +636,7 @@ exports.addPayment = async (req, res) => {
     });
     inv.recalc();
     pushRemark(inv, actor,
-      `Payment of ₹${amount} received (part ${inv.payments.length}${inv.installmentsPlanned ? ` of ${inv.installmentsPlanned}` : ""}). ` +
+      `Payment of ₹${amount} received (part ${inv.payments.length}${inv.installmentsPlanned ? ` of ${inv.installmentsPlanned}` : ""})${rn.value ? `, receipt no. ${rn.value}` : ""}. ` +
       (inv.paymentStatus === "paid" ? "Invoice fully paid." : `Balance ₹${inv.balance}.`), "system");
 
     // Optional: schedule the next chase in the same step
@@ -585,6 +654,7 @@ exports.addPayment = async (req, res) => {
 exports.updatePayment = async (req, res) => {
   try {
     const inv = await loadInvoice(req, res); if (!inv) return;
+    if (inv.status === "cancelled") return fail(res, 400, "This invoice is cancelled — reopen it to change payments.");
     const p = inv.payments.id(req.params.paymentId);
     if (!p) return fail(res, 404, "Payment not found");
     const b = req.body || {};
@@ -597,13 +667,20 @@ exports.updatePayment = async (req, res) => {
       if (others + amount > inv.totalAmount + 0.005) return fail(res, 400, "That would make total paid more than the invoice total.");
       p.amount = amount;
     }
-    if (b.paidOn !== undefined) { const d = fin.parseDay(b.paidOn); if (!d) return fail(res, 400, "Invalid payment date"); p.paidOn = d; }
+    if (b.paidOn !== undefined) { const pd = paymentDay(b.paidOn); if (pd.error) return fail(res, 400, pd.error); p.paidOn = pd.date; }
     if (b.method !== undefined)    p.method = String(b.method).trim();
     if (b.reference !== undefined) p.reference = String(b.reference).trim();
     if (b.note !== undefined)      p.note = String(b.note).trim();
+    let receiptNote = "";
+    if (b.receiptNumber !== undefined) {
+      const rn = await cleanReceiptNumber(String(inv.company), b.receiptNumber, p._id);
+      if (rn.error) return fail(res, 409, rn.error);
+      if (rn.value !== (p.receiptNumber || "")) receiptNote = rn.value ? ` Receipt no. ${rn.value}.` : " Receipt no. removed.";
+      p.receiptNumber = rn.value;
+    }
 
     inv.recalc();
-    pushRemark(inv, actor, `A payment entry was edited (now ₹${p.amount}).`, "system");
+    pushRemark(inv, actor, `A payment entry was edited (now ₹${p.amount}).${receiptNote}`, "system");
     await inv.save();
     if (inv.lead) await syncLeadRevenueFromInvoices(inv.lead);
     res.json({ success: true, invoice: fin.toDTO(inv) });
@@ -613,6 +690,7 @@ exports.updatePayment = async (req, res) => {
 exports.deletePayment = async (req, res) => {
   try {
     const inv = await loadInvoice(req, res); if (!inv) return;
+    if (inv.status === "cancelled") return fail(res, 400, "This invoice is cancelled — reopen it to change payments.");
     const p = inv.payments.id(req.params.paymentId);
     if (!p) return fail(res, 404, "Payment not found");
     const amt = p.amount;
@@ -677,6 +755,7 @@ exports.cancelInvoice = async (req, res) => {
     const inv = await loadInvoice(req, res); if (!inv) return;
     if (inv.status === "cancelled") return fail(res, 400, "Already cancelled");
     inv.status = "cancelled";
+    inv.autoCancelled = false;
     inv.cancelledAt = new Date();
     inv.cancelReason = String((req.body && req.body.reason) || "").trim();
     inv.nextFollowUpDate = null;
@@ -691,7 +770,7 @@ exports.reopenInvoice = async (req, res) => {
   try {
     const inv = await loadInvoice(req, res); if (!inv) return;
     if (inv.status !== "cancelled") return fail(res, 400, "Invoice is not cancelled");
-    inv.status = "active"; inv.cancelledAt = null; inv.cancelReason = "";
+    inv.status = "active"; inv.cancelledAt = null; inv.cancelReason = ""; inv.autoCancelled = false;
     pushRemark(inv, actorOf(req), "Invoice reopened.", "system");
     await inv.save();
     if (inv.lead) await syncLeadRevenueFromInvoices(inv.lead);
