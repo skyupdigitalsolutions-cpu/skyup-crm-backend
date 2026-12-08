@@ -21,6 +21,7 @@ function actorOf(req) {
 }
 const fail = (res, code, message) => res.status(code).json({ success: false, message });
 const ok = (res, data) => res.json({ success: true, ...data });
+const amt = (v) => Math.max(0, Math.round((Number(v) || 0) * 100) / 100);   // salary figures: never negative
 
 // ── Employees ──────────────────────────────────────────────────────────────────
 async function listEmployees(req, res) {
@@ -41,7 +42,7 @@ async function createEmployee(req, res) {
   const e = await FinanceEmployee.create({
     company, name: b.name.trim(), employeeCode: b.employeeCode, designation: b.designation, department: b.department,
     email: b.email, phone: b.phone, dob: b.dob || null, dateOfJoining: b.dateOfJoining || null,
-    bankName: b.bankName, bankAcNo: b.bankAcNo, assets: Array.isArray(b.assets) ? b.assets : [],
+    bankName: b.bankName, bankAcNo: b.bankAcNo, ifsc: b.ifsc, pan: b.pan, uan: b.uan, esic: b.esic, assets: Array.isArray(b.assets) ? b.assets : [],
     tools: Array.isArray(b.tools) ? b.tools : [], userRef: isId(b.userRef) ? b.userRef : null,
     createdBy: a.id, createdByName: a.name,
   });
@@ -49,7 +50,7 @@ async function createEmployee(req, res) {
 }
 async function updateEmployee(req, res) {
   const company = companyIdOf(req); const b = req.body || {};
-  const allowed = ["name","employeeCode","designation","department","email","phone","dob","dateOfJoining","bankName","bankAcNo","assets","tools","active","userRef"];
+  const allowed = ["name","employeeCode","designation","department","email","phone","dob","dateOfJoining","bankName","bankAcNo","ifsc","pan","uan","esic","assets","tools","active","userRef"];
   const set = {}; for (const k of allowed) if (k in b) set[k] = b[k];
   const e = await FinanceEmployee.findOneAndUpdate({ _id: req.params.id, company }, { $set: set }, { new: true }).lean();
   if (!e) return fail(res, 404, "Employee not found."); ok(res, { employee: e });
@@ -79,20 +80,21 @@ async function createSalary(req, res) {
   const company = companyIdOf(req); if (!company) return fail(res, 400, "Company not resolved.");
   const a = actorOf(req); const b = req.body || {};
   if (!isId(b.employee)) return fail(res, 400, "Employee is required.");
-  if (!b.payMonth) return fail(res, 400, "Pay month is required.");
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(b.payMonth || ""))) return fail(res, 400, "Pay month is required (YYYY-MM).");
   const emp = await FinanceEmployee.findOne({ _id: b.employee, company }).lean();
   if (!emp) return fail(res, 404, "Employee not found.");
+  if (await SalaryRecord.exists({ company, employee: emp._id, payMonth: String(b.payMonth) })) return fail(res, 409, "A salary slip for this employee and month already exists. Open it from the list to edit it.");
   const doc = new SalaryRecord({
     company, employee: emp._id,
     employeeName: emp.name, designation: emp.designation, department: emp.department, email: emp.email,
     dateOfJoining: emp.dateOfJoining, bankName: emp.bankName, bankAcNo: emp.bankAcNo,
-    payMonth: String(b.payMonth), payDays: b.payDays || 0, lopDays: b.lopDays || 0,
-    basicSalary: b.basicSalary || 0, incentivePay: b.incentivePay || 0, travelAllowance: b.travelAllowance || 0, otherEarnings: b.otherEarnings || 0,
-    lossOfPay: b.lossOfPay || 0, professionalTax: b.professionalTax || 0, otherDeductions: b.otherDeductions || 0,
+    payMonth: String(b.payMonth), payDays: amt(b.payDays), lopDays: amt(b.lopDays),
+    basicSalary: amt(b.basicSalary), incentivePay: amt(b.incentivePay), travelAllowance: amt(b.travelAllowance), otherEarnings: amt(b.otherEarnings),
+    lossOfPay: amt(b.lossOfPay), professionalTax: amt(b.professionalTax), otherDeductions: amt(b.otherDeductions),
     transactionId: b.transactionId || "", isNewJoinee: !!b.isNewJoinee, createdBy: a.id, createdByName: a.name,
   });
   doc.recalc();
-  try { await doc.save(); } catch (e) { if (e && e.code === 11000) return fail(res, 409, "A salary slip for this employee and month already exists."); throw e; }
+  try { await doc.save(); } catch (e) { if (e && e.code === 11000) return fail(res, 409, "A salary slip for this employee and month already exists. Open it from the list to edit it."); throw e; }
   ok(res, { salary: doc.toObject() });
 }
 async function updateSalary(req, res) {
@@ -100,7 +102,7 @@ async function updateSalary(req, res) {
   const s = await SalaryRecord.findOne({ _id: req.params.id, company });
   if (!s) return fail(res, 404, "Salary slip not found.");
   const nums = ["payDays","lopDays","basicSalary","incentivePay","travelAllowance","otherEarnings","lossOfPay","professionalTax","otherDeductions"];
-  for (const k of nums) if (k in b) s[k] = Number(b[k]) || 0;
+  for (const k of nums) if (k in b) s[k] = amt(b[k]);
   if ("transactionId" in b) s.transactionId = b.transactionId;
   s.recalc(); await s.save(); ok(res, { salary: s.toObject() });
 }
@@ -114,6 +116,14 @@ async function markSalaryEmailed(req, res) {
 async function listTools(req, res) {
   const company = companyIdOf(req); if (!company) return fail(res, 400, "Company not resolved.");
   const items = await FinanceTool.find({ company }).sort({ renewalDate: 1, name: 1 }).lean();
+  // Auto-renewing subscriptions whose date has passed move on to their next
+  // renewal (saved), instead of showing "overdue" for ever.
+  const rolled = [];
+  for (const t of items) {
+    const next = FinanceTool.rolledRenewalDate(t);
+    if (next) { t.renewalDate = next; rolled.push({ updateOne: { filter: { _id: t._id, company }, update: { $set: { renewalDate: next } } } }); }
+  }
+  if (rolled.length) { await FinanceTool.bulkWrite(rolled).catch(() => {}); items.sort((a, b) => (a.renewalDate ? +new Date(a.renewalDate) : Infinity) - (b.renewalDate ? +new Date(b.renewalDate) : Infinity) || String(a.name).localeCompare(String(b.name))); }
   const now = Date.now();
   const withDue = items.map((t) => ({ ...t, daysToRenewal: t.renewalDate ? Math.ceil((new Date(t.renewalDate).getTime() - now) / 86400000) : null }));
   ok(res, { tools: withDue });
@@ -172,7 +182,9 @@ async function createNote(req, res) {
 }
 async function updateNote(req, res) {
   const company = companyIdOf(req); const b = req.body || {};
-  const set = {}; if ("description" in b) set.description = b.description; if ("noteDate" in b) set.noteDate = b.noteDate;
+  const set = {};
+  if ("description" in b) { const d = String(b.description || "").trim(); if (!d) return fail(res, 400, "Note description is required."); set.description = d; }
+  if ("noteDate" in b && b.noteDate) set.noteDate = b.noteDate;
   const n = await FinanceNote.findOneAndUpdate({ _id: req.params.id, company }, { $set: set }, { new: true }).lean();
   if (!n) return fail(res, 404, "Note not found."); ok(res, { note: n });
 }
