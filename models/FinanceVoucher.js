@@ -32,10 +32,30 @@ const financeVoucherSchema = new mongoose.Schema(
     createdBy:     { type: mongoose.Schema.Types.ObjectId, default: null },
     createdByName: { type: String, default: "" },
     updatedByName: { type: String, default: "" },
+
+    // ── From the Google Sheet (Payment vouchers → Google Sheet) ─────────────
+    source:     { type: String, enum: ["manual", "sheet"], default: "manual" },
+    sheetKey:   { type: String, default: null },         // row id (key column value, or "row:12")
+    sheetRow:   { type: Number, default: null },         // row number in the sheet, for people
+    sheetHash:  { type: String, default: "" },           // what the row looked like at the last sync
+    sheetSyncedAt: { type: Date, default: null },
+    // Edited in the dashboard → the dashboard wins; later sheet changes wait here
+    sheetEditedInCrm:      { type: Boolean, default: false },
+    sheetChangedAfterEdit: { type: Boolean, default: false },
+    sheetPending:          { type: mongoose.Schema.Types.Mixed, default: null },
+    // Row deleted / no longer meets the conditions → someone decides (cancel or keep)
+    sheetMissing:       { type: Boolean, default: false },
+    sheetMissingReason: { type: String, default: "" },
+    sheetMissingSince:  { type: Date, default: null },
+    sheetKeep:          { type: Boolean, default: false },   // "Keep" chosen: don't ask again
   },
   { timestamps: true }
 );
 financeVoucherSchema.index({ company: 1, voucherNo: 1 }, { unique: true });
 financeVoucherSchema.index({ company: 1, voucherDate: -1 });
+financeVoucherSchema.index(
+  { company: 1, sheetKey: 1 },
+  { unique: true, name: "company_sheetKey_unique", partialFilterExpression: { sheetKey: { $type: "string" } } }
+);
 
 module.exports = mongoose.model("FinanceVoucher", financeVoucherSchema);
