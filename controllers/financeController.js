@@ -230,11 +230,18 @@ const SELLER_FIELDS = ["legalName", "gstin", "address", "phone", "email", "bankD
 async function sellerFor(companyId) {
   const FinanceSettings = require("../models/FinanceSettings");
   const Company = require("../models/Company");
-  const [st, co] = await Promise.all([
+  const QuotationSettings = require("../models/QuotationSettings");
+  const [st, co, qs] = await Promise.all([
     FinanceSettings.findOne({ company: companyId }).lean(),
     Company.findById(companyId).select("name brandName headerName address phone email logo brandLogoUrl headerLogoUrl website").lean(),
+    QuotationSettings.findOne({ company: companyId }).select("letterheadUrl marginTopMm marginBottomMm marginSideMm").lean(),
   ]);
   const s = st || {};
+  // Company letterhead (uploaded once in Quotations → Settings): printed behind
+  // invoices, proformas and work orders; margins keep text off its header/footer.
+  const letterhead = s.useLetterhead !== false && qs?.letterheadUrl
+    ? { url: qs.letterheadUrl, top: Number(qs.marginTopMm ?? 40), bottom: Number(qs.marginBottomMm ?? 25), side: Number(qs.marginSideMm ?? 15) }
+    : null;
   return {
     name:        s.legalName || co?.brandName || co?.headerName || co?.name || "",
     gstin:       s.gstin || "",
@@ -246,6 +253,8 @@ async function sellerFor(companyId) {
     bankDetails: s.bankDetails || "",
     terms:       s.terms || "",
     signatory:   s.signatory || "",
+    letterhead,
+    letterheadAvailable: !!qs?.letterheadUrl,
   };
 }
 
@@ -260,6 +269,7 @@ exports.getSettings = async (req, res) => {
     const st = (await FinanceSettings.findOne({ company: cid }).lean()) || {};
     const settings = {};
     for (const k of SELLER_FIELDS) settings[k] = st[k] || "";
+    settings.useLetterhead = st.useLetterhead !== false;
     res.json({ success: true, settings, preview: await sellerFor(cid) });
   } catch (e) { fail(res, 500, "Could not load invoice settings"); }
 };
@@ -273,12 +283,14 @@ exports.updateSettings = async (req, res) => {
     const $set = {};
     for (const k of SELLER_FIELDS) if (b[k] !== undefined) $set[k] = String(b[k] ?? "").trim();
     if ($set.gstin) $set.gstin = $set.gstin.toUpperCase();
+    if (b.useLetterhead !== undefined) $set.useLetterhead = b.useLetterhead !== false && b.useLetterhead !== "false";
     const st = await FinanceSettings.findOneAndUpdate(
       { company: cid }, { $set, $setOnInsert: { company: cid } },
       { new: true, upsert: true, runValidators: true }
     ).lean();
     const settings = {};
     for (const k of SELLER_FIELDS) settings[k] = st[k] || "";
+    settings.useLetterhead = st.useLetterhead !== false;
     res.json({ success: true, settings, preview: await sellerFor(cid) });
   } catch (e) { fail(res, 500, e?.name === "ValidationError" ? "One of the fields is too long." : "Could not save invoice settings"); }
 };
@@ -338,6 +350,95 @@ exports.getInvoice = async (req, res) => {
     dto.quotationInfo = await quotationInfoFor(inv);
     res.json({ success: true, invoice: dto, seller: await sellerFor(inv.company) });
   } catch (e) { fail(res, 500, "Could not load invoice"); }
+};
+
+// ── Documents (invoice drawer → Documents) ───────────────────────────────────
+// Everything for this client in one place: the lead's quotations (full, so the
+// finance panel can print them with the company template), the proposal and
+// other files uploaded on the lead's meetings, plus this invoice's proforma and
+// work order details (those are on the invoice itself).
+exports.getDocuments = async (req, res) => {
+  try {
+    const inv = await loadInvoice(req, res); if (!inv) return;
+    const Quotation = require("../models/Quotation");
+    const QuotationSettings = require("../models/QuotationSettings");
+    const { settingsDTO } = require("./quotationController");
+    const or = [];
+    if (inv.quotation) or.push({ _id: inv.quotation });
+    if (inv.lead) or.push({ lead: inv.lead });
+    const quotations = or.length
+      ? await Quotation.find({ company: inv.company, $or: or }).sort({ createdAt: -1 }).limit(20).lean()
+      : [];
+    const st = quotations.length ? await QuotationSettings.findOne({ company: inv.company }).lean() : null;
+
+    const files = [];
+    if (inv.lead) {
+      const lead = await Lead.findOne({ _id: inv.lead, company: inv.company }).select("meetingRemarks").lean();
+      for (const m of (lead && lead.meetingRemarks) || []) {
+        for (const d of m.documents || []) if (d && d.url) files.push({ name: d.name || "Document", url: d.url, type: d.type || "document", at: d.uploadedAt || m.metAt });
+        // meetings logged before the documents list existed
+        if (m.documentUrl && !(m.documents || []).some((d) => d.url === m.documentUrl)) {
+          files.push({ name: m.documentName || "Document", url: m.documentUrl, type: m.proposalSent ? "proposal" : "document", at: m.metAt });
+        }
+      }
+    }
+    files.sort((a, b) => (a.type === "proposal" ? 0 : 1) - (b.type === "proposal" ? 0 : 1) || new Date(b.at) - new Date(a.at));
+    res.json({
+      success: true,
+      quotations: quotations.map((q) => ({ ...q, linked: !!(inv.quotation && String(inv.quotation) === String(q._id)) })),
+      quotationSettings: quotations.length ? settingsDTO(st) : null,   // defaults when never saved
+      files,
+    });
+  } catch (e) { fail(res, 500, "Could not load documents"); }
+};
+
+// Proforma number (own series, typed by hand) and date. Empty number clears it.
+exports.setProforma = async (req, res) => {
+  try {
+    const inv = await loadInvoice(req, res); if (!inv) return;
+    const b = req.body || {};
+    const number = String(b.proformaNumber || "").trim();
+    if (number.length > 40) return fail(res, 400, "Proforma number is too long (max 40 characters).");
+    if (number && await FinanceInvoice.exists({ company: inv.company, _id: { $ne: inv._id }, proformaNumber: new RegExp(`^${esc(number)}$`, "i") })) {
+      return fail(res, 409, `Proforma number ${number} is already used. Choose a different one.`);
+    }
+    let date = null;
+    if (number) {
+      date = b.proformaDate ? fin.parseDay(b.proformaDate) : (inv.proformaDate || fin.parseDay(new Date()));
+      if (!date) return fail(res, 400, "Invalid proforma date.");
+    }
+    const actor = actorOf(req);
+    const before = inv.proformaNumber;
+    inv.proformaNumber = number;
+    inv.proformaDate = date;
+    if (before !== number) pushRemark(inv, actor, number ? `Proforma invoice ${number} ${before ? `(was ${before})` : "added"}.` : `Proforma number ${before} removed.`, "system");
+    await inv.save();
+    const dto = fin.toDTO(inv); dto.quotationInfo = await quotationInfoFor(inv);
+    res.json({ success: true, invoice: dto });
+  } catch (e) {
+    if (e && e.code === 11000) return fail(res, 409, "That proforma number is already used. Choose a different one.");
+    fail(res, 500, "Could not save the proforma details");
+  }
+};
+
+// Work order details (printed for the client to sign).
+exports.setWorkOrder = async (req, res) => {
+  try {
+    const inv = await loadInvoice(req, res); if (!inv) return;
+    const b = req.body || {};
+    const txt = (v, max) => String(v ?? "").trim().slice(0, max);
+    const day = (v, label) => { if (!v) return { d: null }; const d = fin.parseDay(v); return d ? { d } : { error: `Invalid ${label}.` }; };
+    const dt = day(b.date || new Date(), "work order date"); if (dt.error) return fail(res, 400, dt.error);
+    const sd = day(b.startDate, "start date"); if (sd.error) return fail(res, 400, sd.error);
+    inv.workOrder = {
+      number: txt(b.number, 40), date: dt.d, startDate: sd.d,
+      timeline: txt(b.timeline, 300), paymentTerms: txt(b.paymentTerms, 1500),
+      scope: txt(b.scope, 4000), notes: txt(b.notes, 1500), updatedAt: new Date(),
+    };
+    await inv.save();
+    const dto = fin.toDTO(inv); dto.quotationInfo = await quotationInfoFor(inv);
+    res.json({ success: true, invoice: dto });
+  } catch (e) { fail(res, 500, "Could not save the work order"); }
 };
 
 // ── Clients (a client can have many invoices / services) ─────────────────────
