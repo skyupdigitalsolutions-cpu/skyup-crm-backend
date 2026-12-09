@@ -18,6 +18,9 @@ const financeSettingsSchema = new mongoose.Schema(
     bankDetails: { type: String, default: "", trim: true, maxlength: 600 },   // multi-line: bank, A/C, IFSC, UPI
     terms:       { type: String, default: "", trim: true, maxlength: 1000 },  // printed under the totals
     signatory:   { type: String, default: "", trim: true, maxlength: 120 },   // "For Acme Pvt Ltd"
+    // Print invoices, proformas and work orders on the company letterhead
+    // (the one uploaded in Quotations → Settings), when there is one.
+    useLetterhead: { type: Boolean, default: true },
   },
   { timestamps: true }
 );
