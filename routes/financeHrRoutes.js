@@ -1,4 +1,4 @@
-// routes/financeHrRoutes.js — Finance dashboard: Employees, Salary slips, Tools & Services, Notes.
+// routes/financeHrRoutes.js — Finance dashboard: Employees, Salary slips, Tools & Services, Notes, Recurring billing.
 // Mounted under the same bases as the invoice routes, so it inherits protectFinance / developer auth from server.js.
 const express = require("express");
 const router = express.Router({ mergeParams: true });
@@ -18,6 +18,13 @@ router.get ("/pm/clients", pmc.clients);
 router.post("/pm/push/:invoiceId", pmc.push);   // "Send to project management" (finance clicks it)
 
 // Payment vouchers (printed like the paper voucher book)
+// Google Sheet → vouchers (before "/vouchers/:id" so "sheet" isn't read as an id)
+const ps = require("../controllers/financeVoucherSheetController");
+router.get ("/vouchers/sheet",          ps.getConfig);
+router.put ("/vouchers/sheet",          ps.saveConfig);
+router.post("/vouchers/sheet/preview",  ps.preview);
+router.post("/vouchers/sheet/sync",     ps.syncNow);
+router.post("/vouchers/:id/sheet-review", ps.reviewVoucher);
 router.get ("/vouchers",            pv.listVouchers);
 router.post("/vouchers",            pv.createVoucher);
 router.get ("/vouchers/:id",        pv.getVoucher);
@@ -31,6 +38,17 @@ router.put   ("/credentials/:id",        cv.updateCredential);
 router.delete("/credentials/:id",        cv.deleteCredential);
 router.post  ("/credentials/:id/reveal", cv.revealCredential);
 router.get   ("/credentials/:id/log",    cv.credentialLog);
+
+// Recurring billing — client charges that repeat (reminded, invoiced on click)
+const rc = require("../controllers/financeRecurringController");
+router.get   ("/recurring",             rc.list);
+router.post  ("/recurring",             rc.create);
+router.get   ("/recurring/:id",         rc.get);
+router.put   ("/recurring/:id",         rc.update);
+router.delete("/recurring/:id",         rc.remove);
+router.post  ("/recurring/:id/status",  rc.setStatus);
+router.post  ("/recurring/:id/invoice", rc.createInvoice);
+router.post  ("/recurring/:id/skip",    rc.skip);
 
 // Employees
 router.get   ("/employees",     c.listEmployees);
