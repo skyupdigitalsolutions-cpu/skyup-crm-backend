@@ -73,6 +73,7 @@ async function listVouchers(req, res) {
       if (req.query.to) { const t = new Date(req.query.to); t.setHours(23, 59, 59, 999); q.voucherDate.$lte = t; }
     }
     if (req.query.head) q.debitAccountHead = req.query.head;
+    if (req.query.review === "sheet") { q.source = "sheet"; q.status = "active"; q.$or = [{ sheetMissing: true }, { sheetChangedAfterEdit: true }]; }
     if (req.query.search) {
       const rx = new RegExp(String(req.query.search).replace(/[.*+?^${}()|[\]\\]/g, "\\$&").slice(0, 60), "i");
       q.$or = [{ voucherNo: rx }, { debitAccountHead: rx }, { paidTo: rx }, { "lines.details": rx }, { paymentRef: rx }];
@@ -130,6 +131,8 @@ async function updateVoucher(req, res) {
     // The number belongs to its financial year: keep the date inside it.
     if (fyOf(v.voucherDate) !== existing.fy) return fail(res, 400, `Keep the date inside financial year ${existing.fy} (this voucher's number belongs to it).`);
     Object.assign(existing, v, { updatedByName: actorOf(req).name });
+    // From the Google Sheet: the dashboard edit wins from now on (sheet changes wait for review)
+    if (existing.source === "sheet") existing.sheetEditedInCrm = true;
     await existing.save();
     res.json({ success: true, voucher: existing.toObject() });
   } catch (e) { fail(res, 500, "Could not update the voucher."); }
