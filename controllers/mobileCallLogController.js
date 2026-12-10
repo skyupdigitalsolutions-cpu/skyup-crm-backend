@@ -1171,13 +1171,32 @@ const summarizeUnmatchedCall = async (req, res) => {
 //   "Disappear" rule:
 //     • Once any callHistory entry exists with calledAt >= dayStart, the lead
 //       is considered called and drops off the "Not Called" list for that day.
-//     • Closed leads (isClosed: true) and merged leads are excluded.
+//     • Closed leads (isClosed: true), merged leads and leads in a final
+//       status (won / lost — e.g. Converted, Not Interested) are excluded.
 //
 //  Query params:
 //    date=YYYY-MM-DD  — the day to check (defaults to today)
 //    tzOffset=330     — device UTC offset in minutes (IST = 330)
 //    limit=200
 //    page=1
+// Leads whose status is final — the company's "won" (e.g. Converted) and "lost"
+// (e.g. Not Interested) statuses — are done: they must not sit in "Not called"
+// and carry forward every day. Built from the company's own status settings.
+// {} when nothing is configured.
+async function notFinalStatus(company) {
+  try {
+    const cs = require('../services/customizationService');
+    const keys = cs.closedStatusKeys(await cs.getCustomization(company)) || [];
+    if (!keys.length) return {};
+    // Exact names plus common spellings (statuses come from the company's list,
+    // so they're stored as named; older data may differ only in capitals).
+    const title = (k) => k.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+    const names = new Set();
+    for (const k of keys) { const t = String(k).trim(); [t, t.toLowerCase(), t.toUpperCase(), title(t)].forEach((v) => names.add(v)); }
+    return { status: { $nin: [...names] } };
+  } catch (_) { return {}; }
+}
+
 const getUncalledLeads = async (req, res) => {
   try {
     const page  = Math.max(1, parseInt(req.query.page || 1, 10) || 1);
@@ -1211,6 +1230,7 @@ const getUncalledLeads = async (req, res) => {
     const baseFilter = {
       company,
       isClosed:   { $ne: true },
+      ...(await notFinalStatus(company)),     // Converted / Not Interested etc. are done — not "to call"
       mergedInto: null,
       // Lead must have been created/assigned on or before end of selected day
       // (a lead created tomorrow cannot be "uncalled today")
@@ -1338,7 +1358,7 @@ const getLeadFilterOptions = async (req, res) => {
     const extra = leadFilterConditions({ assigned: assignedOnly.assigned }, dayStart, dayEnd);
 
     const base = { company, isClosed: { $ne: true }, mergedInto: null, createdAt: { $lte: dayEnd }, ...owner };
-    const uncalled = { ...base, $nor: [{ 'callHistory.calledAt': { $gte: dayStart } }], ...(extra.length ? { $and: extra } : {}) };
+    const uncalled = { ...base, ...(await notFinalStatus(company)), $nor: [{ 'callHistory.calledAt': { $gte: dayStart } }], ...(extra.length ? { $and: extra } : {}) };
     const loggedIds = await MobileCallLog.distinct('matchedLead', {
       ...(isAdmin ? { company } : { user: selfId }),
       timestamp: { $gte: dayStart, $lte: dayEnd },
