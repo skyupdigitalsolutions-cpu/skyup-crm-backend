@@ -30,6 +30,11 @@ router.post  ("/:id/payments",            c.addPayment);
 router.put   ("/:id/payments/:paymentId", c.updatePayment);
 router.delete("/:id/payments/:paymentId", c.deletePayment);
 
+// Documents section: quotations, proposal files, proforma, work order
+router.get ("/:id/documents",  c.getDocuments);
+router.put ("/:id/proforma",   c.setProforma);
+router.put ("/:id/work-order", c.setWorkOrder);
+
 router.put ("/:id/followup", c.setFollowUp);
 router.post("/:id/remarks",  c.addRemark);
 router.post("/:id/cancel",   c.cancelInvoice);

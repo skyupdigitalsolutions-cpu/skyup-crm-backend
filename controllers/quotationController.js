@@ -703,4 +703,5 @@ async function deleteQuotation(req, res) {
 
 module.exports = { createQuotation, uploadQuotation, listQuotations, getQuotation, updateQuotation, deleteQuotation,
   getSettings, updateSettings, uploadLetterhead, leadPrefill, matchLead,
-  listTemplates, saveTemplate, renameTemplate, deleteTemplate };
+  listTemplates, saveTemplate, renameTemplate, deleteTemplate,
+  settingsDTO };   // finance dashboard prints quotations with the company's template settings

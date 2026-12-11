@@ -58,6 +58,20 @@ router.post("/login", ipFloodLimiter, authLimiter, async (req, res) => {
   }
 });
 
+// Sign out: the token stops working at once (not just removed from the browser).
+router.post("/logout", protectFinance, async (req, res) => {
+  try {
+    const { blacklistToken } = require("../middlewares/rateLimiter");
+    const jwt = require("jsonwebtoken");
+    const token = (req.headers.authorization || "").split(" ")[1] || "";
+    const decoded = jwt.decode(token);
+    const ttl = decoded && decoded.exp ? Math.max(1, decoded.exp - Math.floor(Date.now() / 1000)) : 24 * 60 * 60;
+    await blacklistToken(token, ttl);
+    audit(req, req.admin, "logout", 200);
+  } catch (e) { /* signing out must never fail for the user */ }
+  res.json({ success: true });
+});
+
 router.get("/me", protectFinance, (req, res) => {
   const a = req.admin, c = a.company || {};
   res.json({ _id: a._id, name: a.name, email: a.email, role: a.role, companyId: c._id || null, companyName: c.name || "", logoUrl: c.brandLogoUrl || "" });

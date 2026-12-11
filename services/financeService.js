@@ -180,7 +180,7 @@ function servicesFromQuotation(q) {
 function quotationNote(q, prefix) {
   const parts = [`${prefix} quotation ${q.number}${q.status ? ` (${q.status})` : ""}.`];
   if (Number(q.discountAmount) > 0) parts.push(`Line amounts are after its ${_inr(q.discountAmount)} discount.`);
-  if (Number(q.recurringSubtotal) > 0) parts.push(`Recurring charges of ${_inr(q.recurringSubtotal)} per period are not in this invoice.`);
+  if (Number(q.recurringSubtotal) > 0) parts.push(`Recurring charges of ${_inr(q.recurringSubtotal)} per period are not in this invoice; they are under Recurring billing.`);
   return parts.join(" ");
 }
 
@@ -224,7 +224,9 @@ async function applyQuotationToInvoice(companyId, q) {
   if ((inv.payments || []).length) reason = "payments are already recorded";
   else if (q.status === "rejected") reason = "it was rejected";
   else if (inv.quotation && !linkedHere && inv.quotationAccepted) reason = `quotation ${inv.quotationNumber} was already accepted`;
-  else if (!inv.quotation && Number(inv.totalAmount) > 0) reason = "amounts were already entered";
+  // Hand-typed amounts are never overwritten. Older invoices have no flag, so
+  // their edit history ("services updated" / "total amount …") is checked too.
+  else if (inv.amountsEditedByHand || (inv.remarks || []).some((r) => r.byRole !== "system" && /^Updated:.*(services updated|total amount ₹)/.test(r.text || ""))) reason = "the amounts were entered by hand";
 
   if (reason) {
     remarkOnce(`Quotation ${q.number} (${q.status}, ${_inr(q.grandTotal)}) was not applied because ${reason}. Check the amounts.`);
@@ -243,6 +245,8 @@ async function applyQuotationToInvoice(companyId, q) {
   remarkOnce(quotationNote(q, "Amounts updated from"));
   inv.recalc();
   await inv.save();
+  // The quotation's recurring lines may have changed too (not awaited)
+  require("./financeRecurringService").syncFromQuotations(cid).catch((e) => console.error("[finance] recurring sync failed:", e.message));
   return { applied: true };
 }
 
@@ -250,6 +254,45 @@ async function applyQuotationToInvoice(companyId, q) {
 const _running = new Map();   // companyId → Promise (de-dupe concurrent runs)
 const _lastRun = new Map();   // companyId → timestamp
 const SYNC_MIN_GAP_MS = 60 * 1000;
+
+// A lead marked "converted" by mistake and then moved back used to leave its
+// invoice behind for good. Untouched auto-invoices (no number, no payments, no
+// hand-typed amounts) follow the lead: cancelled when it is no longer won,
+// reopened if it is converted again. Anything finance has worked on is kept.
+async function reconcileUnconverted(cid, wonKeys) {
+  const rows = await FinanceInvoice.find({
+    company: cid, autoCreated: true, lead: { $ne: null },
+    $or: [
+      { status: "active", invoiceNumber: "", "payments.0": { $exists: false }, amountsEditedByHand: { $ne: true } },
+      { status: "cancelled", autoCancelled: true },
+    ],
+  }).select("lead status").lean();
+  if (!rows.length) return { cancelled: 0, reopened: 0 };
+  const leads = await Lead.find({ _id: { $in: rows.map((r) => r.lead) }, company: cid }).select("status").lean();
+  const statusOf = new Map(leads.map((l) => [String(l._id), l.status]));
+  const won = new Set(wonKeys.map(String));
+  let cancelled = 0, reopened = 0;
+  for (const r of rows) {
+    const st = statusOf.get(String(r.lead));
+    const isWon = st !== undefined && won.has(String(st));
+    if (r.status === "active" && !isWon) {
+      const why = st === undefined ? "its lead was deleted" : `its lead is no longer converted (now "${st}")`;
+      await FinanceInvoice.updateOne({ _id: r._id, status: "active" }, {
+        $set: { status: "cancelled", autoCancelled: true, cancelledAt: new Date(), cancelReason: `Cancelled automatically: ${why}.`, nextFollowUpDate: null },
+        $push: { remarks: { text: `Cancelled automatically because ${why}. It comes back if the lead is converted again.`, kind: "system", byName: "System", byRole: "system", at: new Date() } },
+      });
+      cancelled++;
+    } else if (r.status === "cancelled" && isWon) {
+      await FinanceInvoice.updateOne({ _id: r._id, status: "cancelled", autoCancelled: true }, {
+        $set: { status: "active", autoCancelled: false, cancelledAt: null, cancelReason: "" },
+        $push: { remarks: { text: "Reopened automatically: the lead was converted again.", kind: "system", byName: "System", byRole: "system", at: new Date() } },
+      });
+      reopened++;
+    }
+  }
+  if (cancelled || reopened) console.log(`[finance] company ${cid}: ${cancelled} auto-invoice(s) cancelled, ${reopened} reopened (lead status changed)`);
+  return { cancelled, reopened };
+}
 
 async function _doSync(companyId) {
   const svc  = require("./customizationService");
@@ -259,6 +302,7 @@ async function _doSync(companyId) {
 
   const cid = new mongoose.Types.ObjectId(String(companyId));
   await migrateLegacy();
+  await reconcileUnconverted(cid, wonKeys).catch((e) => console.error("[finance] reconcile failed:", e.message));
   // A converted lead that already has ANY invoice is not re-created
   const alreadyInvoiced = await FinanceInvoice.distinct("lead", { company: cid, lead: { $ne: null } });
 
@@ -348,6 +392,12 @@ async function syncConvertedLeads(companyId, { force = false } = {}) {
   if (_running.has(key)) return _running.get(key);
   if (!force && Date.now() - (_lastRun.get(key) || 0) < SYNC_MIN_GAP_MS) return { created: 0, skipped: true };
   const p = _doSync(companyId)
+    // Monthly/yearly quotation lines of converted clients → Recurring billing rows
+    .then(async (r) => {
+      await require("./financeRecurringService").syncFromQuotations(companyId)
+        .catch((e) => console.error("[finance] recurring sync failed:", e.message));
+      return r;
+    })
     .catch((e) => { console.error("[finance] syncConvertedLeads failed:", e.message); return { created: 0, error: e.message }; })
     .finally(() => { _running.delete(key); _lastRun.set(key, Date.now()); });
   _running.set(key, p);

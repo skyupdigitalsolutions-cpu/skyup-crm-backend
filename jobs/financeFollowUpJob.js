@@ -109,6 +109,27 @@ async function runFinanceFollowUpReminders() {
       ...admins.map((a) => [`admin:${a._id}`, a]),
     ]);
 
+    // An owner who no longer exists: send their invoices to the fallback admin
+    // instead of dropping the reminder.
+    const byId = new Map(due.map((d) => [String(d._id), d]));
+    for (const [key, g] of [...groups]) {
+      if (people.has(key) || g.kind !== "user") continue;
+      const keepItems = [], keepIds = [];
+      for (let i = 0; i < g.items.length; i++) {
+        const inv = byId.get(String(g.invoiceIds[i]));
+        const adminId = (inv && inv.assignedAdmin) || (inv && inv.createdBy && ["admin", "super_admin", "finance_user"].includes(inv.createdBy.role) ? inv.createdBy.id : null);
+        if (!adminId) { keepItems.push(g.items[i]); keepIds.push(g.invoiceIds[i]); continue; }
+        const k2 = `admin:${adminId}`;
+        if (!groups.has(k2)) groups.set(k2, { kind: "admin", id: adminId, items: [], invoiceIds: [] });
+        groups.get(k2).items.push(g.items[i]); groups.get(k2).invoiceIds.push(g.invoiceIds[i]);
+      }
+      if (keepIds.length) { g.items = keepItems; g.invoiceIds = keepIds; } else groups.delete(key);
+    }
+    const missingAdmins = [...groups.values()].filter((g) => g.kind === "admin" && !people.has(`admin:${g.id}`)).map((g) => g.id);
+    if (missingAdmins.length) {
+      for (const a of await Admin.find({ _id: { $in: missingAdmins }, isActive: { $ne: false } }).select("name role fcmToken").lean()) people.set(`admin:${a._id}`, a);
+    }
+
     let sent = 0;
     for (const [key, g] of groups) {
       const person = people.get(key);

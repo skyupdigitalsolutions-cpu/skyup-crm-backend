@@ -904,6 +904,36 @@ async function sendToolRenewalAlert(recipient, tools) {
   } catch (e) { console.warn('[FCM] tool renewal alert failed:', e && e.message); return 'error'; }
 }
 
+// Finance Dashboard → Recurring billing: client charges due for invoicing.
+// items: [{ id, customer, name, when, amount, overdue }]
+async function sendRecurringBillingAlert(recipient, items) {
+  try {
+    if (!items || !items.length) return 'no_channel';
+    const messaging = getMessaging();
+    const money = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
+    const first = items[0];
+    const overdue = items.filter((i) => i.overdue).length;
+    const title = items.length === 1 ? `🧾 Invoice due — ${first.customer}` : `🧾 ${items.length} recurring invoices due`;
+    const body = items.length === 1
+      ? `${first.name} · ${money(first.amount)} · ${first.overdue ? `overdue since ${first.when}` : `due ${first.when}`}`
+      : `${items.slice(0, 3).map((i) => i.customer).join(', ')}${items.length > 3 ? ` +${items.length - 3} more` : ''}${overdue ? ` · ${overdue} overdue` : ''}`;
+    const _io = global._io;
+    if (_io && recipient._id) {
+      const role = String(recipient.role || '').toLowerCase();
+      const room = role === 'super_admin' || role === 'superadmin' ? `superadmin:${recipient._id}`
+        : role === 'user' || role === 'employee' ? `agent:${recipient._id}` : `admin:${recipient._id}`;
+      _io.to(room).emit('recurring_billing_reminder', { count: items.length, items: items.slice(0, 10), timestamp: new Date().toISOString() });
+    }
+    if (!messaging || !recipient.fcmToken) return 'no_channel';
+    await messaging.send({
+      token: recipient.fcmToken,
+      notification: { title, body },
+      data: { type: 'recurring_billing_reminder', count: String(items.length) },
+    });
+    return 'push';
+  } catch (e) { console.warn('[FCM] recurring billing alert failed:', e && e.message); return 'error'; }
+}
+
 async function sendPaymentFollowUpAlert(recipient, items) {
   try {
     if (!items || !items.length) return 'no_channel';
@@ -988,5 +1018,6 @@ module.exports = {
   sendScheduledCallReminder,
   sendPaymentFollowUpAlert,   // Finance Dashboard
   sendToolRenewalAlert,       // Finance Dashboard — subscription renewal reminders
+  sendRecurringBillingAlert,  // Finance Dashboard — recurring client charges due
   checkFCMHealth,
 };

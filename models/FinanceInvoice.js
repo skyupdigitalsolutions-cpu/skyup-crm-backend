@@ -102,6 +102,25 @@ const financeInvoiceSchema = new mongoose.Schema(
     pmProjectId: { type: String, default: null },
     pmPushedAt:  { type: Date, default: null },
     pmPushError: { type: String, default: "" },
+    // Proforma invoice (Documents section). Number typed by hand from its own
+    // series; unique per company once filled. Not revenue — just a document.
+    proformaNumber: { type: String, default: "", trim: true, maxlength: 40 },
+    proformaDate:   { type: Date, default: null },
+    // Work order printed for the client to sign (Documents section)
+    workOrder: {
+      number:       { type: String, default: "", trim: true, maxlength: 40 },
+      date:         { type: Date, default: null },
+      startDate:    { type: Date, default: null },
+      timeline:     { type: String, default: "", trim: true, maxlength: 300 },
+      paymentTerms: { type: String, default: "", trim: true, maxlength: 1500 },
+      scope:        { type: String, default: "", trim: true, maxlength: 4000 },  // extra scope notes
+      notes:        { type: String, default: "", trim: true, maxlength: 1500 },
+      updatedAt:    { type: Date, default: null },
+    },
+    // Made from a recurring charge (Finance → Recurring billing): the row and
+    // the due day ("YYYY-MM-DD") of the period it bills. One invoice per period.
+    recurring:       { type: mongoose.Schema.Types.ObjectId, ref: "FinanceRecurring", default: null },
+    recurringPeriod: { type: String, default: null },
     // Where the client came from (e.g. Google Ads, Referral) and, for a
     // referral, who referred them.
     clientSource: { type: String, default: "", trim: true, maxlength: 60 },
@@ -177,6 +196,16 @@ financeInvoiceSchema.index(
 financeInvoiceSchema.index(
   { company: 1, lead: 1 },
   { unique: true, name: "company_lead_auto_unique", partialFilterExpression: { autoCreated: true } }
+);
+// Proforma numbers are unique per company once filled in
+financeInvoiceSchema.index(
+  { company: 1, proformaNumber: 1 },
+  { unique: true, name: "company_proformaNumber_unique_nonempty", partialFilterExpression: { proformaNumber: { $gt: "" } } }
+);
+// A recurring charge bills each period once
+financeInvoiceSchema.index(
+  { company: 1, recurring: 1, recurringPeriod: 1 },
+  { unique: true, name: "company_recurring_period_unique", partialFilterExpression: { recurringPeriod: { $type: "string" } } }
 );
 financeInvoiceSchema.index({ company: 1, clientId: 1 });
 financeInvoiceSchema.index({ company: 1, conversionDate: -1 });
