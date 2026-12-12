@@ -69,8 +69,11 @@ async function listVouchers(req, res) {
     const q = { company };
     if (req.query.from || req.query.to) {
       q.voucherDate = {};
-      if (req.query.from) q.voucherDate.$gte = new Date(req.query.from);
-      if (req.query.to) { const t = new Date(req.query.to); t.setHours(23, 59, 59, 999); q.voucherDate.$lte = t; }
+      // Voucher dates are stored as IST midnight, so the range is in IST days
+      // (UTC midnight would drop the 1st and take in the next month's 1st).
+      const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? String(v) : null);
+      if (day(req.query.from)) q.voucherDate.$gte = new Date(`${req.query.from}T00:00:00.000+05:30`);
+      if (day(req.query.to)) q.voucherDate.$lte = new Date(`${req.query.to}T23:59:59.999+05:30`);
     }
     if (req.query.head) q.debitAccountHead = req.query.head;
     if (req.query.review === "sheet") { q.source = "sheet"; q.status = "active"; q.$or = [{ sheetMissing: true }, { sheetChangedAfterEdit: true }]; }

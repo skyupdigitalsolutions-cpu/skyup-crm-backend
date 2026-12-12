@@ -2294,12 +2294,12 @@ const getSendLogReport = async (req, res, next) => {
     if (req.query.status)  filter.status  = req.query.status;
     if (req.query.dateFrom || req.query.dateTo) {
       filter.createdAt = {};
-      if (req.query.dateFrom) filter.createdAt.$gte = new Date(req.query.dateFrom);
-      if (req.query.dateTo) {
-        const end = new Date(req.query.dateTo);
-        end.setHours(23, 59, 59, 999);
-        filter.createdAt.$lte = end;
-      }
+      // Dates are whole days in India time. The old code used UTC midnight, which
+      // dropped 00:00–05:30 IST of the first day and added the next morning.
+      const isDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ""));
+      if (isDay(req.query.dateFrom)) filter.createdAt.$gte = new Date(`${req.query.dateFrom}T00:00:00.000+05:30`);
+      if (isDay(req.query.dateTo))   filter.createdAt.$lte = new Date(`${req.query.dateTo}T23:59:59.999+05:30`);
+      if (!Object.keys(filter.createdAt).length) delete filter.createdAt;
     }
     if (req.query.search) {
       const s = req.query.search.trim();
@@ -2330,7 +2330,7 @@ const getSendLogReport = async (req, res, next) => {
       filter.sentByUser = new mongoose.Types.ObjectId(filter.sentByUser);
     }
 
-    const [rows, total, summaryAgg] = await Promise.all([
+    const [rows, total, summaryAgg, templateAgg] = await Promise.all([
       WhatsAppSendLog.find(filter)
         .sort({ createdAt: -1 })
         .skip((page - 1) * limit)
@@ -2340,6 +2340,11 @@ const getSendLogReport = async (req, res, next) => {
       WhatsAppSendLog.aggregate([
         { $match: filter },
         { $group: { _id: "$status", count: { $sum: 1 } } },
+      ]),
+      // Templates sent in the whole range (not just this page of rows)
+      WhatsAppSendLog.aggregate([
+        { $match: { ...filter, status: "sent", templateName: { $nin: [null, ""] } } },
+        { $group: { _id: { name: "$templateName", channel: "$channel" }, count: { $sum: 1 } } },
       ]),
     ]);
 
@@ -2368,10 +2373,21 @@ const getSendLogReport = async (req, res, next) => {
     const summary = { sent: 0, failed: 0, skipped: 0 };
     summaryAgg.forEach((s) => { if (s._id in summary) summary[s._id] = s.count; });
 
+    const tplMap = new Map();
+    for (const t of templateAgg) {
+      const name = t._id.name;
+      if (!tplMap.has(name)) tplMap.set(name, { name, count: 0, channels: {} });
+      const e = tplMap.get(name);
+      e.count += t.count;
+      e.channels[t._id.channel || "other"] = (e.channels[t._id.channel || "other"] || 0) + t.count;
+    }
+    const templates = [...tplMap.values()].sort((a, b) => b.count - a.count);
+
     res.json({
       success: true,
       rows: enrichedRows,
       summary,
+      templates,
       pagination: { page, limit, total, totalPages: Math.max(Math.ceil(total / limit), 1) },
     });
   } catch (err) {

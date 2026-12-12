@@ -25,6 +25,11 @@ router.put ("/vouchers/sheet",          ps.saveConfig);
 router.post("/vouchers/sheet/preview",  ps.preview);
 router.post("/vouchers/sheet/sync",     ps.syncNow);
 router.post("/vouchers/:id/sheet-review", ps.reviewVoucher);
+// Reports: expenses, revenue, investment, month / year comparisons
+const fr = require("../controllers/financeReportController");
+router.get ("/vouchers/reports",        fr.report);
+router.get ("/vouchers/reports/heads",  fr.heads);
+router.put ("/vouchers/reports/heads",  fr.setHead);
 router.get ("/vouchers",            pv.listVouchers);
 router.post("/vouchers",            pv.createVoucher);
 router.get ("/vouchers/:id",        pv.getVoucher);

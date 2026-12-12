@@ -41,6 +41,7 @@ function clean(b) {
       details: (Array.isArray(m.details) ? m.details : [m.details]).map((x) => str(x, 120)).filter(Boolean).slice(0, 4),
       amount: str(m.amount, 120), tdsPercent: str(m.tdsPercent, 120), paymentMode: str(m.paymentMode, 120),
       paymentRef: str(m.paymentRef, 120), paidTo: str(m.paidTo, 120),
+      credit: str(m.credit, 120), bank: str(m.bank, 120), balance: str(m.balance, 120),
     };
   }
   if (b.defaults && typeof b.defaults === "object") {
@@ -65,7 +66,7 @@ function problems(cfg) {
   if (!cfg.spreadsheetId) return "Paste the Google Sheet link.";
   if (!cfg.tab) return "Choose the tab (sheet) to read.";
   const m = cfg.mapping || {};
-  if (!m.amount) return "Choose the column that has the amount.";
+  if (!m.amount) return "Choose the DEBIT (amount paid) column.";
   if (!m.head && !cfg.defaults?.head) return "Choose the account head column, or type a default account head.";
   return "";
 }

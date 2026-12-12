@@ -27,7 +27,10 @@ const financeSheetSyncSchema = new mongoose.Schema({
     date:        { type: String, default: "" },
     head:        { type: String, default: "" },
     details:     { type: [String], default: [] },
-    amount:      { type: String, default: "" },
+    amount:      { type: String, default: "" },   // DEBIT (paid out) — vouchers are made from this
+    credit:      { type: String, default: "" },   // CREDIT (received) — reports only, never a voucher
+    bank:        { type: String, default: "" },
+    balance:     { type: String, default: "" },   // closing balance column
     tdsPercent:  { type: String, default: "" },
     paymentMode: { type: String, default: "" },
     paymentRef:  { type: String, default: "" },
@@ -41,8 +44,23 @@ const financeSheetSyncSchema = new mongoose.Schema({
   },
   dateOrder: { type: String, enum: ["DMY", "MDY", "YMD"], default: "DMY" },
 
+  // Conditions decide which DEBIT rows become vouchers. Every dated row with an
+  // amount still goes into the reports.
   conditions: { type: [conditionSchema], default: [] },
   matchAll:   { type: Boolean, default: true },          // AND (true) / OR (false)
+
+  // Reports: what each account head counts as. Missing → default (credits:
+  // revenue, or investment when the head looks like capital / loan / partner;
+  // debits: expense). "exclude" keeps a head out of the reports (transfers…).
+  // (A list, not a map: head names can contain dots.)
+  headTypes: {
+    type: [new mongoose.Schema({
+      head: { type: String, required: true, trim: true, maxlength: 120 },   // compared without caring about capitals
+      side: { type: String, enum: ["credit", "debit"], required: true },
+      type: { type: String, enum: ["revenue", "investment", "expense", "exclude"], required: true },
+    }, { _id: false })],
+    default: [],
+  },
 
   enabled:     { type: Boolean, default: false },
   intervalMin: { type: Number, default: 2, min: 1, max: 60 },

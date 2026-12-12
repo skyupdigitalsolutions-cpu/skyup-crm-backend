@@ -1,6 +1,11 @@
 // services/voucherSheetSync.js — Google Sheet rows → payment vouchers.
-//   • One row = one voucher (one expense line). Only rows that meet the
-//     company's conditions are synced.
+//   • One row = one voucher (one expense line), made only from rows with a
+//     DEBIT amount that meet the company's conditions (e.g. CREATE = YES).
+//   • Every dated row with a debit or credit (and the opening balance) is
+//     also kept as a ledger entry for the finance reports (expenses, revenue,
+//     investment) — whatever the conditions say.
+//   • Rows with nothing in the date / head / details / amount columns are
+//     empty (a sheet pre-filled with "YES" in CREATE has hundreds of them).
 //   • New row → new voucher, numbered in the normal PV/<FY>/<seq> series.
 //   • Row changed → voucher updated — unless someone edited that voucher in
 //     the dashboard: then the dashboard wins and the sheet's new values wait
@@ -14,6 +19,7 @@ const mongoose = require("mongoose");
 const FinanceVoucher = require("../models/FinanceVoucher");
 const FinanceSheetSync = require("../models/FinanceSheetSync");
 const Counter = require("../models/Counter");
+const FinanceLedgerEntry = require("../models/FinanceLedgerEntry");
 const sheets = require("./googleSheets");
 const { amountInWords } = require("../utils/amountInWords");
 
@@ -148,6 +154,32 @@ function voucherOf(row, cfg) {
 }
 const hashOf = (data) => crypto.createHash("sha1").update(JSON.stringify({ ...data, voucherDate: data.voucherDate ? data.voucherDate.toISOString().slice(0, 10) : null, lines: data.lines.map((l) => ({ ...l, date: l.date ? l.date.toISOString().slice(0, 10) : null })) })).digest("hex");
 
+/** Is the row empty where it matters (only e.g. CREATE = YES filled in)? */
+function emptyRow(row, cfg) {
+  const m = cfg.mapping || {};
+  const cols = [m.date, m.head, m.amount, m.credit, m.balance, ...(m.details || [])].filter(Boolean);
+  if (!cols.length) return false;
+  return cols.every((c) => !String(row.cells[c] ?? "").trim());
+}
+
+/** Row → ledger entry fields (or null when the row has no usable amount). */
+function ledgerOf(row, cfg) {
+  const m = cfg.mapping || {};
+  const cell = (k) => (k ? String(row.cells[k] ?? "").trim() : "");
+  const details = (m.details || []).map(cell).filter(Boolean).join(" — ");
+  const debit = r2(parseNum(cell(m.amount)) || 0), credit = r2(parseNum(cell(m.credit)) || 0);
+  const balRaw = parseNum(cell(m.balance));
+  const opening = /opening\s*bal/i.test(`${details} ${cell(m.head)}`);
+  if (!(debit > 0) && !(credit > 0) && !(opening && balRaw != null)) return null;
+  const date = m.date ? parseDate(cell(m.date), cfg.dateOrder) : null;
+  if (!date) return { error: cell(m.date) ? `date "${cell(m.date)}" not understood` : "date is empty" };
+  return { entry: {
+    date, description: details.slice(0, 500), mode: cell(m.paymentMode).slice(0, 60), head: cell(m.head).slice(0, 120),
+    bank: cell(m.bank).slice(0, 120), credit, debit, balance: balRaw != null ? r2(balRaw) : null,
+    txnId: cell(m.paymentRef).slice(0, 120), opening,
+  } };
+}
+
 function keyOf(row, cfg) {
   const k = cfg.mapping?.key;
   if (!k) return `row:${row.rowNo}`;
@@ -177,10 +209,28 @@ async function syncCompany(cfgIn, { dryRun = false, values = null, actor = "Goog
     const seen = new Map();              // key → "match" | "nomatch"
     const now = new Date();
 
+    const ledger = [];                   // entries for the reports
+    const debitCol = cfg.mapping?.amount;
+    let empty = 0;
     for (const row of rows) {
+      if (emptyRow(row, cfg)) { empty++; continue; }
       const key = keyOf(row, cfg);
       if (!key) { res.skipped++; continue; }                    // no id in the key column
       if (seen.has(key)) { res.errors.push({ row: row.rowNo, message: `same ID as another row (${row.cells[cfg.mapping.key]})` }); continue; }
+
+      // Reports: every dated row with a debit / credit (and the opening balance)
+      const lg = ledgerOf(row, cfg);
+      if (lg?.error) { res.errors.push({ row: row.rowNo, message: lg.error }); seen.set(key, "nomatch"); continue; }
+      if (lg?.entry) ledger.push({ ...lg.entry, sheetKey: key, sheetRow: row.rowNo });
+
+      // Vouchers: only rows that pay something out and meet the conditions
+      const hasDebit = (parseNum(row.cells[debitCol]) || 0) > 0;
+      if (!hasDebit) {
+        seen.set(key, "nomatch");
+        if (!lg?.entry) res.errors.push({ row: row.rowNo, message: "no debit or credit amount" });
+        else res.skipped++;
+        continue;
+      }
       if (!matches(row.cells, cfg)) { seen.set(key, "nomatch"); res.skipped++; continue; }
       seen.set(key, "match");
       res.matched++;
@@ -246,6 +296,22 @@ async function syncCompany(cfgIn, { dryRun = false, values = null, actor = "Goog
       } });
     }
 
+    // Ledger for the reports: upsert every entry, drop rows that are gone
+    res.rows = rows.length - empty;
+    res.ledger = {
+      rows: ledger.length,
+      credits: r2(ledger.reduce((t, e) => t + e.credit, 0)),
+      debits: r2(ledger.reduce((t, e) => t + e.debit, 0)),
+    };
+    if (!dryRun) {
+      if (ledger.length) {
+        await FinanceLedgerEntry.bulkWrite(ledger.map((e) => ({
+          updateOne: { filter: { company, sheetKey: e.sheetKey }, update: { $set: { ...e, company, syncedAt: now } }, upsert: true },
+        })), { ordered: false });
+      }
+      await FinanceLedgerEntry.deleteMany({ company, sheetKey: { $nin: ledger.map((e) => e.sheetKey) } });
+    }
+
     if (!dryRun) {
       await FinanceSheetSync.updateOne({ company }, { $set: {
         lastSyncAt: now, lastError: "",
@@ -264,4 +330,4 @@ async function syncCompany(cfgIn, { dryRun = false, values = null, actor = "Goog
   finally { running.delete(company); }
 }
 
-module.exports = { syncCompany, table, parseDate, parseNum, matches, voucherOf, paymentModeOf, fyOf };
+module.exports = { syncCompany, table, parseDate, parseNum, matches, voucherOf, ledgerOf, emptyRow, paymentModeOf, fyOf };
