@@ -52,6 +52,7 @@ function voucherFrom(b) {
     amountInWords: amountInWords(payableTotal),
     paymentMode: ["cash", "cheque", "online"].includes(b.paymentMode) ? b.paymentMode : "cash",
     paymentRef: str(b.paymentRef, 120),
+    narration: str(b.narration, 200),
   };
 }
 function validate(v) {
