@@ -105,7 +105,6 @@ const { startFinanceFollowUpJob }      = require('./jobs/financeFollowUpJob');
 const { startPmSyncJob }               = require('./jobs/pmSyncJob');               // Skyup: project management link (nightly)
 const { startToolRenewalJob }          = require('./jobs/toolRenewalJob');          // Finance Dashboard — subscription renewal reminders    // NEW — Finance Dashboard payment follow-up reminders
 const { startRecurringBillingJob }     = require('./jobs/recurringBillingJob');     // Finance Dashboard — recurring client charges due
-const { startVoucherSheetJob }         = require('./jobs/voucherSheetJob');         // Finance Dashboard — Google Sheet → payment vouchers
 const { startScreenshotAutoJob }       = require('./jobs/screenshotAutoJob');     // NEW — auto-read WhatsApp screenshots + AI analysis
 const { startLeadAutoAnalysisJob }     = require('./jobs/leadAutoAnalysisJob');   // NEW — Auto AI Intelligence sweep
 const { startScreenshotRetentionJob }  = require('./jobs/screenshotRetentionJob');// NEW — delete WhatsApp screenshot images after 7 days
@@ -462,7 +461,7 @@ app.use('/api/finance-panel',                                   require('./route
 app.use('/api/finance-panel',                                   require('./routes/financeInvoiceRoutes'));    // Finance Panel — invoices / payments / follow-ups
 app.use('/api/developer/companies/:companyId/finance',          require('./routes/financeInvoiceRoutes'));
 app.use('/api/finance-panel/hr',                                require('./routes/financeHrRoutes'));    // Finance HR: employees, salary, tools, notes
-app.post('/api/finance-sheet-hook/:companyId', require('./controllers/financeVoucherSheetController').hook);   // Google Sheet → vouchers: instant sync (secret-checked)
+app.post('/api/finance-excel-push/:companyId', express.raw({ type: () => true, limit: '25mb' }), require('./controllers/financeVoucherSheetController').push);   // PC sync program → Excel file → vouchers (key-checked)
 app.use('/api/developer/companies/:companyId/finance/hr',       require('./routes/financeHrRoutes'));    // Finance HR (developer, per company)
 app.use('/api/website-config',      websiteConfigRoute);
 app.use('/api/chat',                chatRoutes);
@@ -700,7 +699,6 @@ connectDB().then(() => {
     startFestivalCampaignJob();   // Festival Campaigns — checks every 15 min (IST) for scheduled festive blasts due today
     startToolRenewalJob();        // Finance Dashboard — subscription renewal reminders
     startRecurringBillingJob();   // Finance Dashboard — recurring client charges due (reminder only)
-    startVoucherSheetJob();       // Finance Dashboard — Google Sheet → payment vouchers (live sync)
     startPmSyncJob();             // Skyup: CRM ↔ project management sync (nightly 2:30 AM IST)
     startFinanceFollowUpJob();    // Finance Dashboard — payment follow-up reminders (every 15 min, from 9:30 AM IST)
     startScreenshotAutoJob();     // Auto WhatsApp Screenshot AI — sweeps for unread screenshots (every 5 min)

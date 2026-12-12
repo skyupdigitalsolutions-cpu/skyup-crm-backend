@@ -33,7 +33,7 @@ const financeVoucherSchema = new mongoose.Schema(
     createdByName: { type: String, default: "" },
     updatedByName: { type: String, default: "" },
 
-    // ── From the Google Sheet (Payment vouchers → Google Sheet) ─────────────
+    // ── From the Excel file (Payment vouchers ← Excel) ─────────────
     source:     { type: String, enum: ["manual", "sheet"], default: "manual" },
     sheetKey:   { type: String, default: null },         // row id (key column value, or "row:12")
     sheetRow:   { type: Number, default: null },         // row number in the sheet, for people

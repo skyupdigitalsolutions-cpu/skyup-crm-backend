@@ -18,12 +18,16 @@ router.get ("/pm/clients", pmc.clients);
 router.post("/pm/push/:invoiceId", pmc.push);   // "Send to project management" (finance clicks it)
 
 // Payment vouchers (printed like the paper voucher book)
-// Google Sheet → vouchers (before "/vouchers/:id" so "sheet" isn't read as an id)
+// Excel file → vouchers (before "/vouchers/:id" so "sheet" isn't read as an id)
 const ps = require("../controllers/financeVoucherSheetController");
+const excelBody = express.raw({ type: () => true, limit: "25mb" });
 router.get ("/vouchers/sheet",          ps.getConfig);
 router.put ("/vouchers/sheet",          ps.saveConfig);
+router.post("/vouchers/sheet/upload",   excelBody, ps.upload);
 router.post("/vouchers/sheet/preview",  ps.preview);
 router.post("/vouchers/sheet/sync",     ps.syncNow);
+router.get ("/vouchers/sheet/pc-program", ps.pcProgram);
+router.post("/vouchers/sheet/reset-key",  ps.resetKey);
 router.post("/vouchers/:id/sheet-review", ps.reviewVoucher);
 // Reports: expenses, revenue, investment, month / year comparisons
 const fr = require("../controllers/financeReportController");

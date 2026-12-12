@@ -1,4 +1,4 @@
-// services/voucherSheetSync.js — Google Sheet rows → payment vouchers.
+// services/voucherSheetSync.js — Excel file rows → payment vouchers.
 //   • One row = one voucher (one expense line), made only from rows with a
 //     DEBIT amount that meet the company's conditions (e.g. CREATE = YES).
 //   • Every dated row with a debit or credit (and the opening balance) is
@@ -20,7 +20,7 @@ const FinanceVoucher = require("../models/FinanceVoucher");
 const FinanceSheetSync = require("../models/FinanceSheetSync");
 const Counter = require("../models/Counter");
 const FinanceLedgerEntry = require("../models/FinanceLedgerEntry");
-const sheets = require("./googleSheets");
+const FinanceExcelFile = require("../models/FinanceExcelFile");
 const { amountInWords } = require("../utils/amountInWords");
 
 const r2 = (n) => Math.round(((Number(n) || 0) + Number.EPSILON) * 100) / 100;
@@ -71,7 +71,7 @@ const ist = (y, m, d) => {
 function parseDate(s, order = "DMY") {
   const t = String(s ?? "").trim();
   if (!t) return null;
-  if (/^\d{5}(\.\d+)?$/.test(t)) {                                   // Google/Excel serial day
+  if (/^\d{5}(\.\d+)?$/.test(t)) {                                   // Excel serial day
     const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(Number(t)) * 86400000);
     return ist(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
   }
@@ -195,12 +195,28 @@ const running = new Map();
  * preview). Returns { created, updated, unchanged, held, skipped, missing,
  * back, errors: [{ row, message }], rows, matched, sample }.
  */
-async function syncCompany(cfgIn, { dryRun = false, values = null, actor = "Google Sheet" } = {}) {
+/** The chosen tab of the company's latest Excel file (string[][]). */
+async function excelValues(cfg) {
+  const file = await FinanceExcelFile.findOne({ company: cfg.company }).lean();
+  if (!file || !Array.isArray(file.tabs) || !file.tabs.length) {
+    const e = new Error("No Excel file yet: upload it, or start the PC sync program."); e.code = "NO_FILE"; throw e;
+  }
+  const tab = file.tabs.find((t) => t.name === cfg.tab) || (cfg.tab ? null : file.tabs[0]);
+  if (!tab) { const e = new Error(`The Excel file has no sheet named "${cfg.tab}" any more.`); e.code = "NO_TAB"; throw e; }
+  return tab.values || [];
+}
+
+async function syncCompany(cfgIn, { dryRun = false, values = null, actor = "Excel", fresh = false } = {}) {
   const cfg = cfgIn.toObject ? cfgIn.toObject() : cfgIn;
   const company = String(cfg.company);
-  if (!dryRun && running.get(company)) return running.get(company);
+  // A sync is already running. With fresh (a new Excel file just arrived) wait
+  // for it and sync again, so the new file isn't missed.
+  if (!dryRun && running.get(company)) {
+    if (!fresh) return running.get(company);
+    return running.get(company).catch(() => {}).then(() => syncCompany(cfgIn, { dryRun, values, actor, fresh: false }));
+  }
   const job = (async () => {
-    const vals = values || await sheets.readTab(cfg.spreadsheetId, cfg.tab);
+    const vals = values || await excelValues(cfg);
     const { headers, rows } = table(vals, cfg.headerRow || 1);
     const res = { created: 0, updated: 0, unchanged: 0, held: 0, skipped: 0, cancelledKept: 0, missing: 0, back: 0, errors: [], rows: rows.length, matched: 0, headers, sample: [] };
 
@@ -330,4 +346,4 @@ async function syncCompany(cfgIn, { dryRun = false, values = null, actor = "Goog
   finally { running.delete(company); }
 }
 
-module.exports = { syncCompany, table, parseDate, parseNum, matches, voucherOf, ledgerOf, emptyRow, paymentModeOf, fyOf };
+module.exports = { syncCompany, excelValues, table, parseDate, parseNum, matches, voucherOf, ledgerOf, emptyRow, paymentModeOf, fyOf };

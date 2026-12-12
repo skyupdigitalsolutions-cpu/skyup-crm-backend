@@ -1,5 +1,5 @@
-// models/FinanceSheetSync.js — Finance dashboard → Payment vouchers → Google Sheet.
-// One per company: which sheet/tab, which column is which voucher field, the
+// models/FinanceSheetSync.js — Finance dashboard → Payment vouchers ← Excel file.
+// One per company: which tab of the Excel file, which column is which voucher field, the
 // conditions a row must meet, and how often to check. Rows that meet the
 // conditions become vouchers (one row = one voucher) and stay in sync.
 "use strict";
@@ -64,7 +64,12 @@ const financeSheetSyncSchema = new mongoose.Schema({
 
   enabled:     { type: Boolean, default: false },
   intervalMin: { type: Number, default: 2, min: 1, max: 60 },
-  hookSecret:  { type: String, default: "" },            // instant sync from the sheet (Apps Script)
+  hookSecret:  { type: String, default: "" },            // key the PC sync program sends with the Excel file
+
+  // The PC sync program (runs on the computer that has the Excel file)
+  pcLastSeen:  { type: Date, default: null },
+  pcName:      { type: String, default: "", maxlength: 120 },
+  pcFilePath:  { type: String, default: "", maxlength: 500 },
 
   lastSyncAt:  { type: Date, default: null },
   lastResult:  { type: mongoose.Schema.Types.Mixed, default: null },   // { created, updated, unchanged, skipped, missing, held, errors: [{ row, message }] }

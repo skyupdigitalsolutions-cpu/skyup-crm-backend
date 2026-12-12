@@ -134,7 +134,7 @@ async function updateVoucher(req, res) {
     // The number belongs to its financial year: keep the date inside it.
     if (fyOf(v.voucherDate) !== existing.fy) return fail(res, 400, `Keep the date inside financial year ${existing.fy} (this voucher's number belongs to it).`);
     Object.assign(existing, v, { updatedByName: actorOf(req).name });
-    // From the Google Sheet: the dashboard edit wins from now on (sheet changes wait for review)
+    // From the Excel file: the dashboard edit wins from now on (sheet changes wait for review)
     if (existing.source === "sheet") existing.sheetEditedInCrm = true;
     await existing.save();
     res.json({ success: true, voucher: existing.toObject() });

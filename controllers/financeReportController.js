@@ -1,5 +1,5 @@
 // controllers/financeReportController.js — Finance dashboard → Payment vouchers → Reports.
-// Built from the Google Sheet ledger (every credit / debit row) plus vouchers
+// Built from the Excel file ledger (every credit / debit row) plus vouchers
 // added by hand in the dashboard (expenses):
 //   • expenses   = debits (+ hand-made vouchers)
 //   • revenue    = credits whose account head counts as revenue
@@ -171,7 +171,7 @@ exports.setHead = async (req, res) => {
     const type = b.type == null || b.type === "" ? null : String(b.type);
     if (type && !TYPES.includes(type)) return fail(res, 400, "Choose revenue, investment, expense or leave out.");
     const cfg = await FinanceSheetSync.findOne({ company: cid });
-    if (!cfg) return fail(res, 400, "Connect the Google Sheet first.");
+    if (!cfg) return fail(res, 400, "Set up the Excel file first.");
     const list = (cfg.headTypes || []).filter((h) => !(h.side === side && norm(h.head) === norm(head)));
     if (type) list.push({ head, side, type });
     cfg.headTypes = list;

@@ -1,5 +1,5 @@
 // models/FinanceLedgerEntry.js — every transaction row of the company's
-// Google Sheet (credits and debits), kept in step with the sheet by the
+// Excel file (credits and debits), kept in step with the sheet by the
 // voucher sync. Used for the finance reports: expenses (debits), revenue and
 // investment (credits, split by account head), month / year comparisons.
 // Payment vouchers are made only from some rows (debit + the sheet's
