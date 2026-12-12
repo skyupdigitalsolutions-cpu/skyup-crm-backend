@@ -199,7 +199,7 @@ const running = new Map();
 async function excelValues(cfg) {
   const file = await FinanceExcelFile.findOne({ company: cfg.company }).lean();
   if (!file || !Array.isArray(file.tabs) || !file.tabs.length) {
-    const e = new Error("No Excel file yet: upload it, or start the PC sync program."); e.code = "NO_FILE"; throw e;
+    const e = new Error("No Excel file yet: upload it, or add the macro to it and save."); e.code = "NO_FILE"; throw e;
   }
   const tab = file.tabs.find((t) => t.name === cfg.tab) || (cfg.tab ? null : file.tabs[0]);
   if (!tab) { const e = new Error(`The Excel file has no sheet named "${cfg.tab}" any more.`); e.code = "NO_TAB"; throw e; }

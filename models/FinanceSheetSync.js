@@ -64,9 +64,9 @@ const financeSheetSyncSchema = new mongoose.Schema({
 
   enabled:     { type: Boolean, default: false },
   intervalMin: { type: Number, default: 2, min: 1, max: 60 },
-  hookSecret:  { type: String, default: "" },            // key the PC sync program sends with the Excel file
+  hookSecret:  { type: String, default: "" },            // key the Excel macro sends with the file
 
-  // The PC sync program (runs on the computer that has the Excel file)
+  // The PC the Excel macro last sent the file from
   pcLastSeen:  { type: Date, default: null },
   pcName:      { type: String, default: "", maxlength: 120 },
   pcFilePath:  { type: String, default: "", maxlength: 500 },

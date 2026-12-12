@@ -26,7 +26,7 @@ router.put ("/vouchers/sheet",          ps.saveConfig);
 router.post("/vouchers/sheet/upload",   excelBody, ps.upload);
 router.post("/vouchers/sheet/preview",  ps.preview);
 router.post("/vouchers/sheet/sync",     ps.syncNow);
-router.get ("/vouchers/sheet/pc-program", ps.pcProgram);
+router.get ("/vouchers/sheet/macro",    ps.macro);
 router.post("/vouchers/sheet/reset-key",  ps.resetKey);
 router.post("/vouchers/:id/sheet-review", ps.reviewVoucher);
 // Reports: expenses, revenue, investment, month / year comparisons

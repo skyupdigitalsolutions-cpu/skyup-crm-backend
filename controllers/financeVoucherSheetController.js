@@ -1,7 +1,7 @@
 // controllers/financeVoucherSheetController.js — Payment vouchers ← Excel file.
 // The Excel file reaches the CRM two ways:
-//   • the PC sync program (on the computer with the file) sends it every time
-//     it's saved → POST /api/finance-excel-push/:companyId (key-checked)
+//   • the macro inside the Excel file sends it every time it's saved
+//     → POST /api/finance-excel-push/:companyId (key-checked)
 //   • someone uploads it in the dashboard → POST /vouchers/sheet/upload
 // Either way the latest copy is kept (FinanceExcelFile) and, with live sync on,
 // synced at once. Finance dashboard only (same auth / company scoping as the
@@ -14,7 +14,7 @@ const FinanceExcelFile = require("../models/FinanceExcelFile");
 const FinanceVoucher = require("../models/FinanceVoucher");
 const sync = require("../services/voucherSheetSync");
 const { readXlsx } = require("../utils/xlsxRead");
-const { pcProgram } = require("../services/excelPcProgram");
+const { excelMacro } = require("../services/excelMacro");
 
 const MAX_STORED = 14 * 1024 * 1024;   // a Mongo document holds 16 MB
 
@@ -70,7 +70,7 @@ function clean(b) {
   return out;
 }
 function problems(cfg, hasFile) {
-  if (!hasFile) return "Send the Excel file first: upload it, or start the PC sync program.";
+  if (!hasFile) return "Send the Excel file first: upload it, or add the macro to it and save.";
   const m = cfg.mapping || {};
   if (!m.amount) return "Choose the DEBIT (amount paid) column.";
   if (!m.head && !cfg.defaults?.head) return "Choose the account head column, or type a default account head.";
@@ -154,7 +154,7 @@ exports.preview = async (req, res) => {
   try {
     const cid = companyIdOf(req); if (!cid) return fail(res, 400, "Company not resolved.");
     const [saved, file] = await Promise.all([FinanceSheetSync.findOne({ company: cid }).lean(), FinanceExcelFile.findOne({ company: cid }).lean()]);
-    if (!file || !(file.tabs || []).length) return fail(res, 400, "Send the Excel file first: upload it, or start the PC sync program.");
+    if (!file || !(file.tabs || []).length) return fail(res, 400, "Send the Excel file first: upload it, or add the macro to it and save.");
     const cfg = { ...(saved || {}), company: cid, ...clean(req.body || {}) };
     const names = file.tabs.map((t) => t.name);
     const tab = cfg.tab && names.includes(cfg.tab) ? cfg.tab : names[0];
@@ -202,16 +202,16 @@ exports.syncNow = async (req, res) => {
   } catch (e) { fail(res, 400, e.message || "Sync failed."); }
 };
 
-// GET /vouchers/sheet/pc-program — the PC sync program, with this company's key
-exports.pcProgram = async (req, res) => {
+// GET /vouchers/sheet/macro — the Excel macro, with this company's key
+exports.macro = async (req, res) => {
   try {
     const cid = companyIdOf(req); if (!cid) return fail(res, 400, "Company not resolved.");
     const key = await ensureKey(cid);
-    res.json({ success: true, fileName: "Skyup Excel Sync.cmd", content: pcProgram({ url: pushUrl(req, cid), key }) });
-  } catch (e) { fail(res, 500, "Could not prepare the PC sync program."); }
+    res.json({ success: true, content: excelMacro({ url: pushUrl(req, cid), key }) });
+  } catch (e) { fail(res, 500, "Could not prepare the Excel macro."); }
 };
 
-// POST /vouchers/sheet/reset-key — the old PC program stops working
+// POST /vouchers/sheet/reset-key — the macro already in the Excel file stops working
 exports.resetKey = async (req, res) => {
   try {
     const cid = companyIdOf(req); if (!cid) return fail(res, 400, "Company not resolved.");
@@ -255,9 +255,9 @@ exports.reviewVoucher = async (req, res) => {
   } catch (e) { fail(res, 500, "Could not update the voucher."); }
 };
 
-// POST /api/finance-excel-push/:companyId — from the PC sync program, with the
-// key in x-sync-key. Body = the Excel file's bytes; an empty body (?ping=1)
-// only says the program is running.
+// POST /api/finance-excel-push/:companyId — from the Excel macro, with the key
+// in x-sync-key. Body = the Excel file's bytes (an empty body only records
+// that the PC checked in).
 exports.push = async (req, res) => {
   try {
     const cid = String(req.params.companyId || "");
@@ -266,7 +266,7 @@ exports.push = async (req, res) => {
     const cfg = await FinanceSheetSync.findOne({ company: cid }).select("hookSecret enabled").lean();
     const ok = cfg && cfg.hookSecret && key.length === cfg.hookSecret.length
       && crypto.timingSafeEqual(Buffer.from(key), Buffer.from(cfg.hookSecret));
-    if (!ok) return res.status(403).json({ success: false, message: "Wrong key: download the PC sync program again from the finance dashboard." });
+    if (!ok) return res.status(403).json({ success: false, message: "Wrong key: copy the macro again from the finance dashboard (Excel file → Live from Excel)." });
 
     const seen = { pcLastSeen: new Date(), pcName: header(req, "x-pc-name", 120), pcFilePath: header(req, "x-file-path", 500) };
     await FinanceSheetSync.updateOne({ company: cid }, { $set: seen });
@@ -275,7 +275,7 @@ exports.push = async (req, res) => {
 
     const file = await storeFile(cid, req.body, { fileName: header(req, "x-file-name", 260), modifiedAt: header(req, "x-file-modified", 40), via: "pc", byName: seen.pcName });
     let synced = { live: false };
-    try { synced = await syncIfLive(cid, "Excel (PC sync)"); }
+    try { synced = await syncIfLive(cid, "Excel (saved on PC)"); }
     catch (e) { synced = { live: true, error: e.message }; }
     const r = synced.result;
     res.json({
