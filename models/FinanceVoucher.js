@@ -27,6 +27,7 @@ const financeVoucherSchema = new mongoose.Schema(
     amountInWords: { type: String, default: "" },
     paymentMode:  { type: String, enum: ["cash", "cheque", "online"], default: "cash" },
     paymentRef:   { type: String, default: "", trim: true, maxlength: 120 },          // cheque no. / UTR / UPI ref
+    paymentModeText: { type: String, default: "", trim: true, maxlength: 40 },        // as written in Excel (UPI, NEFT…), for "(Being paid … by UPI)"
     status:       { type: String, enum: ["active", "cancelled"], default: "active" },
     cancelReason: { type: String, default: "", trim: true, maxlength: 300 },
     createdBy:     { type: mongoose.Schema.Types.ObjectId, default: null },

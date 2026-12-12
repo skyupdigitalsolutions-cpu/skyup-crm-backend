@@ -149,6 +149,7 @@ function voucherOf(row, cfg) {
     amountInWords: amountInWords(payableTotal),
     paymentMode: paymentModeOf(cell(m.paymentMode), d.paymentMode || "cash"),
     paymentRef: cell(m.paymentRef).slice(0, 120),
+    paymentModeText: cell(m.paymentMode).slice(0, 40),
   };
   return { data };
 }

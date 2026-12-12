@@ -7,8 +7,10 @@
 // temp folder, sends that and deletes it.
 "use strict";
 
-const MACRO = `' ===== Skyup CRM: send this file to Payment vouchers every time it's saved =====
-' Paste into ThisWorkbook (Alt+F11, double-click ThisWorkbook). Keep the key private.
+const MACRO = `Option Explicit
+' ===== Skyup CRM: send this file to Payment vouchers every time it's saved =====
+' Paste ALL of this into ThisWorkbook (Alt+F11, double-click ThisWorkbook), replacing anything there.
+' Keep the key private.
 Private Const SKYUP_URL As String = "__URL__"
 Private Const SKYUP_KEY As String = "__KEY__"
 
@@ -17,30 +19,39 @@ Private Sub Workbook_AfterSave(ByVal Success As Boolean)
 End Sub
 
 Private Sub SkyupSendToCrm()
-    Dim tmp As String, ext As String, data() As Byte, f As Integer, http As Object, msg As String
+    Dim tmp As String, ext As String, data() As Byte, body As Variant
+    Dim f As Integer, http As Object, msg As String, stepName As String
     On Error GoTo Failed
     Application.StatusBar = "Skyup CRM: sending..."
+
+    stepName = "copy"
     ext = LCase$(Mid$(Me.Name, InStrRev(Me.Name, ".") + 1))
     tmp = Environ$("TEMP") & "\\skyup_vouchers_copy." & ext
     Application.EnableEvents = False
     Me.SaveCopyAs tmp
     Application.EnableEvents = True
+
+    stepName = "read"
     f = FreeFile
     Open tmp For Binary Access Read As #f
     ReDim data(0 To LOF(f) - 1)
     Get #f, , data
     Close #f
+    f = 0
     Kill tmp
+    body = data
 
+    stepName = "connect"
     Set http = CreateObject("MSXML2.ServerXMLHTTP.6.0")
-    http.Open "POST", SKYUP_URL, False
     http.setTimeouts 15000, 15000, 60000, 180000
+    http.Open "POST", SKYUP_URL, False
     http.setRequestHeader "Content-Type", "application/octet-stream"
     http.setRequestHeader "x-sync-key", SKYUP_KEY
-    http.setRequestHeader "x-file-name", WorksheetFunction.EncodeURL(Me.Name)
-    http.setRequestHeader "x-file-path", WorksheetFunction.EncodeURL(Me.FullName)
-    http.setRequestHeader "x-pc-name", WorksheetFunction.EncodeURL(Environ$("COMPUTERNAME"))
-    http.send data
+    http.setRequestHeader "x-file-name", SkyupEnc(Me.Name)
+    http.setRequestHeader "x-pc-name", SkyupEnc(Environ$("COMPUTERNAME"))
+
+    stepName = "send"
+    http.send body
 
     If http.Status = 200 Then
         If InStr(http.responseText, """live"":true") > 0 Then
@@ -58,8 +69,18 @@ Failed:
     Application.EnableEvents = True
     On Error Resume Next
     If f > 0 Then Close #f
-    Application.StatusBar = "Skyup CRM: not sent (" & msg & "). It will go next time you save."
+    Application.StatusBar = False
+    MsgBox "Skyup CRM: not sent at step '" & stepName & "'." & vbCrLf & msg & vbCrLf & vbCrLf & "Link: " & SKYUP_URL, vbExclamation, "Skyup CRM"
 End Sub
+
+Private Function SkyupEnc(ByVal s As String) As String
+    Dim i As Long, c As String, out As String
+    For i = 1 To Len(s)
+        c = Mid$(s, i, 1)
+        If c Like "[A-Za-z0-9._-]" Then out = out & c Else out = out & "%" & Right$("0" & Hex$(AscW(c) And &HFF), 2)
+    Next i
+    SkyupEnc = out
+End Function
 `;
 
 /** The macro for one company (Windows line endings, as the VBA editor uses). */
