@@ -30,6 +30,7 @@ const {
   updateLeadEmail,
   bulkUpdateEmails,
   adminGetAllLeads,
+  adminGetLead,
   checkDuplicate,
   logPhoneReveal,
   logEmailReveal,
@@ -100,6 +101,7 @@ router.get("/admin/pending-notifications", protectAdmin, getPendingNotifications
 
 // ── GET ───────────────────────────────────────────────────────────────────────
 router.get("/admin/all", protectAdmin, adminGetAllLeads);
+router.get("/admin/one/:id", protectAdmin, validateObjectId("id"), adminGetLead);   // one lead for the details drawer (Call monitoring)
 router.get("/my-leads", protectAny, getMyLeads);
 router.get("/by-campaign", protectAdmin, getLeadsByCampaign);
 router.get("/distinct-campaigns", protectAdmin, getDistinctCampaigns);

@@ -2941,6 +2941,27 @@ const adminGetAllLeads = async (req, res) => {
   }
 };
 
+// ── adminGetLead: one lead, shaped like a row of adminGetAllLeads ─────────────
+// Used to open the lead's details from other admin pages (Call monitoring →
+// Call history). Same company + per-admin scope + PII masking as the list.
+const adminGetLead = async (req, res) => {
+  try {
+    const companyId = req.admin?.company?._id || req.admin?.company;
+    if (!companyId) return res.status(400).json({ message: "Company not found in token." });
+    const scope = await getAdminLeadScope(req, companyId);
+    const query = mergeLeadScope({ company: companyId, _id: req.params.id }, scope);
+    const lead = await Lead.findOne(query).select(ADMIN_LIST_PROJECTION).populate("user", "name email").lean();
+    if (!lead) return res.status(404).json({ message: "Lead not found, or it isn't one of yours." });
+    if (lead.mergedInto) {
+      const into = await Lead.findOne(mergeLeadScope({ company: companyId, _id: lead.mergedInto }, scope)).select(ADMIN_LIST_PROJECTION).populate("user", "name email").lean();
+      if (into) return res.status(200).json({ lead: maskLeadPII(into, getCallerRole(req), getCallerId(req)), mergedFrom: String(lead._id) });
+    }
+    res.status(200).json({ lead: maskLeadPII(lead, getCallerRole(req), getCallerId(req)) });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
 // ── checkDuplicate: checks both primary and secondary phone ───────────────────
 const checkDuplicate = async (req, res) => {
   try {
@@ -3729,6 +3750,7 @@ module.exports = {
   updateLeadEmail,
   bulkUpdateEmails,
   adminGetAllLeads,
+  adminGetLead,
   checkDuplicate,
   logPhoneReveal,
   logEmailReveal,
