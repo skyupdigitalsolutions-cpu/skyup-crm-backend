@@ -188,8 +188,15 @@ function makeOutcome(statusKeys) {
       behavior: base.system
         ? base.behavior
         : (OUTCOME_BEHAVIOURS.includes(raw.behavior) ? raw.behavior : "none"),
-      followUp: FOLLOWUP_RULES.includes(raw.followUp) ? raw.followUp : (base.followUp || "optional"),
-      autoFollowUpDays: num(raw.autoFollowUpDays, base.autoFollowUpDays || 1, 0, 365),
+      // Settings saved before "plus hours" existed (no autoFollowUpHours) take the new
+      // defaults for the follow-up timing, so Not Answered / Busy get the 2-hour retry.
+      ...(raw.autoFollowUpHours === undefined && base.autoFollowUpHours
+        ? { followUp: base.followUp, autoFollowUpDays: base.autoFollowUpDays, autoFollowUpHours: base.autoFollowUpHours }
+        : {
+            followUp: FOLLOWUP_RULES.includes(raw.followUp) ? raw.followUp : (base.followUp || "optional"),
+            autoFollowUpDays: num(raw.autoFollowUpDays, base.autoFollowUpDays ?? 1, 0, 365),
+            autoFollowUpHours: num(raw.autoFollowUpHours, base.autoFollowUpHours || 0, 0, 23),
+          }),
       autoStatus: statusKeys && autoStatus && !statusKeys.has(norm(autoStatus)) ? "" : autoStatus,
       automationKey: base.system ? (base.automationKey || "") : cleanStr(raw.automationKey, 60),
       allowForManualLeads: bool(raw.allowForManualLeads, !!base.allowForManualLeads),

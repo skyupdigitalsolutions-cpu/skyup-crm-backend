@@ -46,6 +46,7 @@ const getCompanyId = (req) =>
 // Auto-template service — direct in-process calls, no HTTP, no auth tokens
 const { autoSendTemplates, sendInterestedBlast } = require("../services/autoTemplateService");
 const { sendOutcomeAutomation } = require("../services/outcomeAutomationService");
+const { addWorkingMinutes } = require("../utils/workingHours");
 const { triggerNurtureForLead, NURTURE_COMPANY_ID } = require("../jobs/nurtureSequenceJob");
 const { sendMetaConversionEvent } = require("../services/metaConversionService");
 const { getCompanyEntitlements } = require("../services/entitlementService");
@@ -1859,6 +1860,7 @@ const patchLead = async (req, res) => {
     // Leads moving to a "lost" status never get a new follow-up here (the
     // Not-Interested flow schedules its own).
     const statusCat = custSvc.statusCategory(cust, status !== undefined ? status : lead.status);
+    let autoRetryAt = null;   // set when the follow-up was made automatically N working hours ahead
     const rule = outcomeObj ? outcomeObj.followUp : (outcome === "Call Back" ? "auto" : "optional");
     if ((status !== undefined || outcomeObj) && statusCat !== "lost" && rule !== "none") {
       if (rule === "required" && !followUpDate) {
@@ -1882,7 +1884,20 @@ const patchLead = async (req, res) => {
           scheduledAt = provided;
         } else {
           const days = outcomeObj ? outcomeObj.autoFollowUpDays : lu.defaultFollowUpDays;
-          scheduledAt = custSvc.companyDateAt(cust, days, lu.defaultFollowUpHour);
+          const hours = outcomeObj ? Number(outcomeObj.autoFollowUpHours) || 0 : 0;
+          // Not-answered outcomes (and any "plus hours" rule) land inside working
+          // time: never on a weekly off / holiday or outside the shift.
+          if (hours > 0 || (outcomeObj && outcomeObj.group === "notAnswered" && days > 0)) {
+            // e.g. Not Answered / Busy: try again N hours later, counted only inside
+            // working hours (Attendance settings: shift, weekly offs, holidays).
+            const coId = lead.company?._id || lead.company || getCompanyId(req);
+            const co = coId ? await Company.findById(coId).select("attendanceConfig").lean() : null;
+            const from = days > 0 ? custSvc.companyDateAt(cust, days, lu.defaultFollowUpHour) : new Date();
+            scheduledAt = addWorkingMinutes(from, hours * 60, co?.attendanceConfig || {}, cust?.general?.timezone || "Asia/Kolkata");
+            autoRetryAt = scheduledAt;
+          } else {
+            scheduledAt = custSvc.companyDateAt(cust, days, lu.defaultFollowUpHour);
+          }
         }
 
         pushOps.scheduledCalls = {
@@ -2071,6 +2086,8 @@ const patchLead = async (req, res) => {
 
     // SECURITY: mask PII in update response
     const _masked = maskLeadPII(updatedLead && updatedLead.toObject ? updatedLead.toObject() : updatedLead, getCallerRole(req), getCallerId(req));
+    // Tells the app a follow-up was set automatically (e.g. 2 working hours after Not Answered)
+    if (_masked && autoRetryAt) _masked.autoRetryAt = autoRetryAt;
     return res.status(200).json(_masked);
   } catch (error) {
     res.status(500).json({ message: error.message });

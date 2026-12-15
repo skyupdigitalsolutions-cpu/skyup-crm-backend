@@ -69,7 +69,8 @@ const OUTCOME_BEHAVIOURS = ["none", "interested", "notInterested", "invalid", "c
 //   none     — never schedule
 //   optional — schedule only if the agent picks a date
 //   required — agent MUST pick a date
-//   auto     — schedule automatically (autoFollowUpDays later at default hour) unless a date is picked
+//   auto     — schedule automatically unless a date is picked: autoFollowUpDays later at the default
+//              hour, plus autoFollowUpHours counted in working hours (0 days + 2 hours = 2 working hours from now)
 const FOLLOWUP_RULES = ["none", "optional", "required", "auto"];
 
 // Outcome group — used by the mobile app's two-sector picker and reports.
@@ -171,7 +172,7 @@ const DEFAULT_STATUSES = [
 function outcome(key, extra) {
   return {
     key, label: key, color: "gray", group: "answered", order: 0, active: true, system: true,
-    behavior: "none", followUp: "optional", autoFollowUpDays: 1, autoStatus: "",
+    behavior: "none", followUp: "optional", autoFollowUpDays: 1, autoFollowUpHours: 0, autoStatus: "",
     automationKey: "", allowForManualLeads: false, countsAsConnected: true,
     automation: null,
     ...extra,
@@ -179,8 +180,9 @@ function outcome(key, extra) {
 }
 const DEFAULT_OUTCOMES = [
   outcome("Answered",        { color: "emerald", group: "answered",    order: 1,  automationKey: "answered", allowForManualLeads: true, autoStatus: "In Progress" }),
-  outcome("Not Answered",    { color: "slate",   group: "notAnswered", order: 2,  automationKey: "notAnswered", countsAsConnected: false }),
-  outcome("Busy",            { color: "amber",   group: "notAnswered", order: 3,  automationKey: "busy",        countsAsConnected: false }),
+  // Not answered / busy → remind the employee to try again 2 working hours later
+  outcome("Not Answered",    { color: "slate",   group: "notAnswered", order: 2,  automationKey: "notAnswered", countsAsConnected: false, followUp: "auto", autoFollowUpDays: 0, autoFollowUpHours: 2 }),
+  outcome("Busy",            { color: "amber",   group: "notAnswered", order: 3,  automationKey: "busy",        countsAsConnected: false, followUp: "auto", autoFollowUpDays: 0, autoFollowUpHours: 2 }),
   outcome("Switch Off",      { color: "gray",    group: "notAnswered", order: 4,  automationKey: "switchOff",   countsAsConnected: false }),
   outcome("Call Back Later", { color: "sky",     group: "answered",    order: 5,  automationKey: "callBackLater", autoStatus: "In Progress" }),
   outcome("Interested",      { color: "emerald", group: "answered",    order: 6,  behavior: "interested", autoStatus: "Interested" }),

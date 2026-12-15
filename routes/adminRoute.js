@@ -195,6 +195,10 @@ router.put("/company/late-login-config", protectAdmin, requireCompanySuperAdmin,
 // ── Full company-wide attendance config (shift, holidays, weekly off) ─────────
 router.get("/company/attendance-config", protectAdmin, getAttendanceConfig);
 router.put("/company/attendance-config", protectAdmin, requireCompanySuperAdmin, saveAttendanceConfig);
+// Call-back reminders: follow-up time after Not Answered / Busy / Switch Off (counted in working hours)
+const followUpTiming = require("../controllers/followUpTimingController");
+router.get("/company/follow-up-timing", protectAdmin, followUpTiming.getFollowUpTiming);
+router.put("/company/follow-up-timing", protectAdmin, requireCompanySuperAdmin, followUpTiming.saveFollowUpTiming);
 
 // ── Client meeting remote clock-in permission (per employee) ──────────────────
 router.put("/user/:id/meeting-permission", protectAdmin, validateObjectId("id"), updateMeetingPermission);
