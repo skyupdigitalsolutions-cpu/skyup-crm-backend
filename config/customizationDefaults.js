@@ -181,7 +181,8 @@ function outcome(key, extra) {
 const DEFAULT_OUTCOMES = [
   outcome("Answered",        { color: "emerald", group: "answered",    order: 1,  automationKey: "answered", allowForManualLeads: true, autoStatus: "In Progress" }),
   // Not answered / busy → remind the employee to try again 2 working hours later
-  outcome("Not Answered",    { color: "slate",   group: "notAnswered", order: 2,  automationKey: "notAnswered", countsAsConnected: false, followUp: "auto", autoFollowUpDays: 0, autoFollowUpHours: 2 }),
+  // No automatic retry for Not Answered (only Busy gets the 2-hour call-back reminder).
+  outcome("Not Answered",    { color: "slate",   group: "notAnswered", order: 2,  automationKey: "notAnswered", countsAsConnected: false }),
   outcome("Busy",            { color: "amber",   group: "notAnswered", order: 3,  automationKey: "busy",        countsAsConnected: false, followUp: "auto", autoFollowUpDays: 0, autoFollowUpHours: 2 }),
   outcome("Switch Off",      { color: "gray",    group: "notAnswered", order: 4,  automationKey: "switchOff",   countsAsConnected: false }),
   outcome("Call Back Later", { color: "sky",     group: "answered",    order: 5,  automationKey: "callBackLater", autoStatus: "In Progress" }),

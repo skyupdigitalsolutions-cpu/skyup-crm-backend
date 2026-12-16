@@ -5,6 +5,7 @@
 // Beautify-safe: no ?. or ?? operators.
 // ─────────────────────────────────────────────────────────────────────────────
 
+const mongoose = require("mongoose");
 const Lead = require("../models/Leads");
 const User = require("../models/Users");
 const { mergeLeadScope } = require("../utils/adminLeadScope");
@@ -159,15 +160,29 @@ async function getMarketingDashboard({ company, query, leadScope = {} }) {
   ]);
 
   // ── 7. Follow-ups (today / upcoming / missed) ─────────────────────────────
-  const now       = new Date();
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const todayEnd   = new Date(todayStart.getTime() + 86400000 - 1);
-  const baseFollow = { company: company, mergedInto: null, followUpDate: { "$ne": null } };
-  if (query.userId) baseFollow["user._id"] = query.userId;
-
-  const todayFollowups    = await Lead.countDocuments(mergeLeadScope(Object.assign({}, baseFollow, { followUpDate: { "$gte": todayStart, "$lte": todayEnd } }), leadScope));
-  const upcomingFollowups = await Lead.countDocuments(mergeLeadScope(Object.assign({}, baseFollow, { followUpDate: { "$gt": todayEnd } }), leadScope));
-  const missedFollowups   = await Lead.countDocuments(mergeLeadScope(Object.assign({}, baseFollow, { followUpDate: { "$lt": todayStart }, status: { "$nin": [...WON, ...LOST] } }), leadScope));
+  // Counted exactly like the Follow-ups list (Daily Report "Follow-ups" tab and
+  // the mobile Follow-ups screen, services/reportService.js): every pending
+  // scheduledCalls entry, bucketed by the India day. This used to count leads by
+  // the old lead-level followUpDate field with the server's (UTC) day, so the
+  // numbers never matched the list.
+  const { getISTDayBounds } = require("./reportService");
+  const { dayStart: todayStart, dayEnd: todayEnd } = getISTDayBounds();
+  const fuMatch = { company: new mongoose.Types.ObjectId(String(company)), "scheduledCalls.done": false };
+  if (query.userId && mongoose.Types.ObjectId.isValid(String(query.userId))) fuMatch.user = new mongoose.Types.ObjectId(String(query.userId));
+  const fuAgg = await Lead.aggregate([
+    { "$match": mergeLeadScope(fuMatch, leadScope) },
+    { "$unwind": "$scheduledCalls" },
+    { "$match": { "scheduledCalls.done": false } },
+    { "$group": {
+      "_id": null,
+      "missed":   { "$sum": { "$cond": [{ "$lt": ["$scheduledCalls.scheduledAt", todayStart] }, 1, 0] } },
+      "today":    { "$sum": { "$cond": [{ "$and": [{ "$gte": ["$scheduledCalls.scheduledAt", todayStart] }, { "$lte": ["$scheduledCalls.scheduledAt", todayEnd] }] }, 1, 0] } },
+      "upcoming": { "$sum": { "$cond": [{ "$gt": ["$scheduledCalls.scheduledAt", todayEnd] }, 1, 0] } },
+    } },
+  ]);
+  const todayFollowups    = (fuAgg[0] && fuAgg[0].today)    || 0;
+  const upcomingFollowups = (fuAgg[0] && fuAgg[0].upcoming) || 0;
+  const missedFollowups   = (fuAgg[0] && fuAgg[0].missed)   || 0;
 
   // ── 8. Distinct campaigns + sources for filter dropdowns ─────────────────
   const distinctCampaigns = await Lead.distinct("campaign", mergeLeadScope({ company: company, campaign: { "$nin": [null, ""] } }, leadScope));

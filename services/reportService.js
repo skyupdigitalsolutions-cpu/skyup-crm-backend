@@ -80,16 +80,19 @@ function pendingFollowUpsQuery({ followUpMatch, leadScope, limit = 200, withRema
 
 // Leads 24h+ old (setting: alerts.noFollowUpDate.afterHours) that NEVER had a follow-up date. A live state
 // ("who is missing one right now"), so it is not tied to the viewed date.
+function missingFollowUpsMatch({ followUpMatch, leadScope, LOST, WON, afterHours = 24 }) {
+  return mergeLeadScope({
+    ...followUpMatch,
+    isClosed:   { $ne: true },
+    mergedInto: null,
+    status:     { $nin: [...LOST, ...WON] },
+    date:       { $lte: new Date(Date.now() - afterHours * 60 * 60 * 1000) },
+    'scheduledCalls.0': { $exists: false },
+  }, leadScope);
+}
 function missingFollowUpsQuery({ followUpMatch, leadScope, LOST, WON, afterHours = 24, limit = 200 }) {
   return Lead.aggregate([
-    { $match: mergeLeadScope({
-        ...followUpMatch,
-        isClosed:   { $ne: true },
-        mergedInto: null,
-        status:     { $nin: [...LOST, ...WON] },
-        date:       { $lte: new Date(Date.now() - afterHours * 60 * 60 * 1000) },
-        'scheduledCalls.0': { $exists: false },
-      }, leadScope) },
+    { $match: missingFollowUpsMatch({ followUpMatch, leadScope, LOST, WON, afterHours }) },
     {
       $lookup: {
         from:         'users',
@@ -197,7 +200,7 @@ async function getDailyReport({ company, date, userId, campaign, status, exclude
   const followUpMatch = { company: new mongoose.Types.ObjectId(company) };
   if (userId) followUpMatch.user = new mongoose.Types.ObjectId(userId);
 
-  const [todayLeads, prevLeads, followUpLeads, missingFollowUpLeads] = await Promise.all([
+  const [todayLeads, prevLeads, followUpLeads, missingFollowUpLeads, missingFollowUpTotal] = await Promise.all([
     // Today's leads
     Lead.aggregate([
       { $match: mergeLeadScope(baseMatch, leadScope) },
@@ -237,8 +240,11 @@ async function getDailyReport({ company, date, userId, campaign, status, exclude
 
     // Pending follow-ups + leads that never got a follow-up date — the SAME queries the mobile
     // Follow-ups screen uses (see pendingFollowUpsQuery / missingFollowUpsQuery below), so the numbers match everywhere.
-    pendingFollowUpsQuery({ followUpMatch, leadScope }),
+    // (was capped at 200 rows, which also capped the follow-up counts)
+    pendingFollowUpsQuery({ followUpMatch, leadScope, limit: 2000 }),
     missingFollowUpsQuery({ followUpMatch, leadScope, LOST, WON, afterHours: cust.alerts?.noFollowUpDate?.afterHours || 24 }),
+    // the real number of leads with no follow-up date (the list above holds the first 200)
+    Lead.countDocuments(missingFollowUpsMatch({ followUpMatch, leadScope, LOST, WON, afterHours: cust.alerts?.noFollowUpDate?.afterHours || 24 })),
   ]);
 
   // ── Aggregate counts ──────────────────────────────────────────────────────
@@ -346,7 +352,7 @@ async function getDailyReport({ company, date, userId, campaign, status, exclude
       callsMadeToday: callsMadeToday.length,
       merged,   // virtual: leads with mergedInto set
       closed,   // virtual: leads with isClosed=true and no mergedInto
-      missingFollowUpCount: missingFollowUps.length,
+      missingFollowUpCount: missingFollowUpTotal,
     },
     leads:      todayLeads,
     sources,
@@ -728,9 +734,12 @@ async function getFollowUpsReport({ company, userId, leadScope = {}, limit = 500
   const followUpMatch = { company: new mongoose.Types.ObjectId(company) };
   if (userId) followUpMatch.user = new mongoose.Types.ObjectId(userId);
 
-  const [followUpRows, missingRows] = await Promise.all([
+  const afterHours = cust.alerts?.noFollowUpDate?.afterHours || 24;
+  const [followUpRows, missingRows, missingTotal] = await Promise.all([
     pendingFollowUpsQuery({ followUpMatch, leadScope, limit, withRemarks: true }),
-    missingFollowUpsQuery({ followUpMatch, leadScope, LOST, WON, afterHours: cust.alerts?.noFollowUpDate?.afterHours || 24, limit }),
+    missingFollowUpsQuery({ followUpMatch, leadScope, LOST, WON, afterHours, limit }),
+    // The list only carries the first `limit` leads with no date; this is the real number.
+    Lead.countDocuments(missingFollowUpsMatch({ followUpMatch, leadScope, LOST, WON, afterHours })),
   ]);
 
   // origin ('employee' | 'auto'), the employee's own remark, and the follow-up's note only when a person wrote it
@@ -761,7 +770,7 @@ async function getFollowUpsReport({ company, userId, leadScope = {}, limit = 500
   return {
     generatedAt: new Date().toISOString(),
     counts: {
-      overdue: count('overdue'), today: count('today'), upcoming: count('upcoming'), missing: missingFollowUps.length, total: followUps.length,
+      overdue: count('overdue'), today: count('today'), upcoming: count('upcoming'), missing: missingTotal, missingListed: missingFollowUps.length, total: followUps.length,
       bySource: { employee: followUps.filter(f => f.origin === 'employee').length, auto: followUps.filter(f => f.origin === 'auto').length },
     },
     followUps, missingFollowUps, employees,
